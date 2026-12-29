@@ -1,0 +1,2906 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>The Pet Shop — Pincode-First Pet Care & 15-Min Express Store</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif; }
+    .font-oswald { font-family: 'Oswald', sans-serif; letter-spacing: 0.4px; text-transform: uppercase; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    body { background-color: #EDF2EC; color: #18221D; margin: 0; overflow-x: hidden; }
+  </style>
+</head>
+<body class="bg-[#EDF2EC] text-[#18221D] min-h-screen flex flex-col">
+
+  <!-- Main App Shell -->
+  <div id="app" class="flex-1 flex flex-col min-h-screen"></div>
+
+  <!-- Toast Container -->
+  <div id="toast" class="fixed bottom-20 md:bottom-8 left-1/2 -translate-x-1/2 z-50 bg-[#18221D] text-white px-5 py-2.5 rounded-full text-xs font-extrabold shadow-xl opacity-0 pointer-events-none transition-opacity duration-200"></div>
+
+  <!-- Modal Host -->
+  <div id="modal-root"></div>
+
+  <script>
+    // Global error boundary for instant preview diagnostics
+    window.onerror = function(msg, src, line) {
+      var el = document.getElementById("app");
+      if (el && !el.innerHTML.trim()) {
+        el.innerHTML = '<div style="padding:20px;margin:20px;background:#fff;border-radius:16px;border:1px solid #d6e2d9;font-family:sans-serif;"><strong>Preview Notice:</strong> ' + msg + ' (line ' + line + ')</div>';
+      }
+    };
+
+    // Safe storage wrapper for sandboxed iframe previews
+    var _memStore = {};
+    var safeStorage = {
+      getItem: function(k) {
+        try { return window.localStorage.getItem(k); } catch (e) { return Object.prototype.hasOwnProperty.call(_memStore, k) ? _memStore[k] : null; }
+      },
+      setItem: function(k, v) {
+        try { window.localStorage.setItem(k, v); } catch (e) { _memStore[k] = String(v); }
+      },
+      removeItem: function(k) {
+        try { window.localStorage.removeItem(k); } catch (e) { delete _memStore[k]; }
+      }
+    };
+
+    // Firebase Firestore REST / SDK-free Cloud Sync Bridge for project "the-pet-care"
+    var FIRESTORE_PROJECT = "the-pet-care";
+    var FIRESTORE_BASE = "https://firestore.googleapis.com/v1/projects/" + FIRESTORE_PROJECT + "/databases/(default)/documents";
+
+    function toFirestoreFields(obj) {
+      var fields = {};
+      Object.keys(obj || {}).forEach(function(k) {
+        var v = obj[k];
+        if (v === null || v === undefined) return;
+        if (typeof v === "string") fields[k] = { stringValue: v };
+        else if (typeof v === "number") fields[k] = Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+        else if (typeof v === "boolean") fields[k] = { booleanValue: v };
+        else fields[k] = { stringValue: JSON.stringify(v) };
+      });
+      return { fields: fields };
+    }
+
+    function syncDoc(colName, docId, payload) {
+      if (!docId || typeof fetch !== "function") return;
+      try {
+        fetch(FIRESTORE_BASE + "/" + colName + "/" + encodeURIComponent(String(docId)), {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(toFirestoreFields(payload))
+        }).then(function(res) {
+          if (res && res.ok) state.firestoreConnected = true;
+        }).catch(function() {});
+      } catch (e) {}
+    }
+
+    function fetchCloudCollection(colName, cb) {
+      if (typeof fetch !== "function") return;
+      fetch(FIRESTORE_BASE + "/" + colName)
+        .then(function(res) { return res.ok ? res.json() : null; })
+        .then(function(json) {
+          if (json && Array.isArray(json.documents)) {
+            state.firestoreConnected = true;
+            var items = json.documents.map(parseFirestoreDocFields).filter(Boolean);
+            cb(items);
+          }
+        })
+        .catch(function() {});
+    }
+
+    function hydrateCloudSessionOnBoot() {
+      // 1. Auto-restore logged-in customer profile, saved addresses & Pet IDs from Firestore
+      if (state.customerLoggedIn && state.customerPhone && typeof fetch === "function") {
+        fetch(FIRESTORE_BASE + "/customers/" + encodeURIComponent(state.customerPhone))
+          .then(function(res) { return res.ok ? res.json() : null; })
+          .then(function(docJson) {
+            var cloudRec = parseFirestoreDocFields(docJson);
+            if (cloudRec) {
+              state.firestoreConnected = true;
+              state.customerName = cloudRec.name || state.customerName;
+              if (Array.isArray(cloudRec.savedAddresses)) state.savedAddresses = cloudRec.savedAddresses;
+              if (cloudRec.selectedAddressId) state.selectedAddressId = cloudRec.selectedAddressId;
+              if (Array.isArray(cloudRec.pets)) state.pets = cloudRec.pets;
+              if (cloudRec.activePetId) state.activePetId = cloudRec.activePetId;
+              state.localAccounts[state.customerPhone] = cloudRec;
+              safeStorage.setItem("tps_local_accounts", JSON.stringify(state.localAccounts));
+              safeStorage.setItem("tps_cust_name", state.customerName);
+              safeStorage.setItem("tps_saved_addrs", JSON.stringify(state.savedAddresses));
+              safeStorage.setItem("tps_sel_addr_id", state.selectedAddressId);
+              safeStorage.setItem("tps_user_pets", JSON.stringify(state.pets));
+              safeStorage.setItem("tps_active_pet_id", state.activePetId);
+              render();
+            }
+          })
+          .catch(function() {});
+      }
+
+      // 2. Auto-hydrate live Orders, Bookings, Pincodes, Hubs & Products from Firestore
+      fetchCloudCollection("orders", function(docs) {
+        if (docs.length) {
+          docs.sort(function(a, b) { return String(b.createdAtISO || "").localeCompare(String(a.createdAtISO || "")); });
+          state.orders = docs;
+          render();
+        }
+      });
+      fetchCloudCollection("bookings", function(docs) {
+        if (docs.length) {
+          docs.sort(function(a, b) { return String(b.createdAtISO || "").localeCompare(String(a.createdAtISO || "")); });
+          state.bookings = docs;
+          render();
+        }
+      });
+      fetchCloudCollection("pincodes", function(docs) { if (docs.length) { state.pincodes = docs; render(); } });
+      fetchCloudCollection("hubs", function(docs) { if (docs.length) { state.hubs = docs; render(); } });
+      fetchCloudCollection("careVendors", function(docs) { if (docs.length) { state.careVendors = docs; render(); } });
+      fetchCloudCollection("poolers", function(docs) { if (docs.length) { state.poolers = docs; render(); } });
+      fetchCloudCollection("services", function(docs) { if (docs.length) { state.services = docs; render(); } });
+      fetchCloudCollection("products", function(docs) { if (docs.length) { state.products = docs; render(); } });
+    }
+
+    // =========================================================
+    // 1. DEFAULT SEED DATA (10 CATEGORIES, MULTI-HUB, 3-VERTICAL)
+    // =========================================================
+    var DEFAULT_PINCODES = [
+      {
+        pincode: "110042",
+        areaName: "Swaroop Nagar",
+        qcHubId: "hub_swaroop",
+        poolingVendorId: "own_hub",
+        careVendorId: "care_groom_1",
+        breedVendorId: "own_hub",
+        active: true
+      },
+      {
+        pincode: "110009",
+        areaName: "Model Town",
+        qcHubId: "hub_model",
+        poolingVendorId: "care_board_1",
+        careVendorId: "care_vet_1",
+        breedVendorId: "own_hub",
+        active: true
+      },
+      {
+        pincode: "110085",
+        areaName: "Rohini Sec 7",
+        qcHubId: "hub_rohini",
+        poolingVendorId: "own_hub",
+        careVendorId: "care_groom_1",
+        breedVendorId: "care_board_1",
+        active: true
+      }
+    ];
+
+    var DEFAULT_HUBS = [
+      {
+        id: "hub_swaroop",
+        name: "Swaroop Nagar Hub",
+        pincode: "110042",
+        area: "Swaroop Nagar",
+        address: "Kushak Road, Block F, Swaroop Nagar, Delhi 110042",
+        phone: "918851546027",
+        eta: "12 Mins",
+        vendorPin: "1101",
+        allowPetSale: true,
+        active: true
+      },
+      {
+        id: "hub_model",
+        name: "Model Town Flagship Hub",
+        pincode: "110009",
+        area: "Model Town",
+        address: "Plot 14, Main Market, Model Town 2, Delhi 110009",
+        phone: "919811245090",
+        eta: "14 Mins",
+        vendorPin: "2202",
+        allowPetSale: true,
+        active: true
+      },
+      {
+        id: "hub_rohini",
+        name: "Rohini Pet Studio",
+        pincode: "110085",
+        area: "Rohini Sec 7",
+        address: "G-12, Sector 7 Main Road, Rohini, Delhi 110085",
+        phone: "919813741644",
+        eta: "15 Mins",
+        vendorPin: "3303",
+        allowPetSale: false,
+        active: true
+      }
+    ];
+
+    var DEFAULT_CARE_VENDORS = [
+      { id: "care_groom_1", name: "Paws & Spa Mobile Groomers", specialty: "Grooming & Spa", phone: "919811001122", pin: "4404", areas: ["110042", "110085"] },
+      { id: "care_vet_1", name: "Dr. Mehta Pet Wellness Clinic", specialty: "Vet & Diagnostics", phone: "919811003344", pin: "5505", areas: ["110009", "110042"] },
+      { id: "care_board_1", name: "North Delhi Pet Homestay Club", specialty: "Boarding & Breeds", phone: "919811005566", pin: "6606", areas: ["110009", "110085"] }
+    ];
+
+    var COMMUNITY_POOLERS = [
+      {
+        id: "pooler_1",
+        name: "Riya & Simba's Home",
+        uspBadge: "Cage-Free AC Penthouse & Social Play",
+        uspTagline: "Ideal for social dogs who love gentle indoor playmates & zero crates.",
+        area: "Model Town • 1.2 km away",
+        rating: "4.9",
+        stays: 48,
+        pricePerNight: 499,
+        hostPhoto: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=300&q=80",
+        homePhoto: "https://images.unsplash.com/photo-1583511655857-d19b40a7a54e?auto=format&fit=crop&w=600&q=80",
+        gallery: [
+          "https://images.unsplash.com/photo-1583511655857-d19b40a7a54e?auto=format&fit=crop&w=600&q=80",
+          "https://images.unsplash.com/photo-1548199973-03cce0bbc87b?auto=format&fit=crop&w=600&q=80",
+          "https://images.unsplash.com/photo-1541781774459-bb2af2f05b55?auto=format&fit=crop&w=600&q=80"
+        ],
+        perks: ["Cage-Free AC Living Room", "Max 2 Pets at a Time", "3 Walks Daily"],
+        offerings: [
+          "100% Crate-Free Air-Conditioned Living Room & Plush Orthopedic Beds",
+          "Strict Cap of Max 2 Vaccinated Pets at a Time for 1-on-1 Attention",
+          "3 GPS-Logged Neighborhood Walks + 2-Hourly WhatsApp Video Updates",
+          "Custom Diet Prep (Dry Kibble, Wet Gravy, or Fresh Boiled Chicken)"
+        ],
+        reviews: [
+          { parent: "Ananya K.", pet: "Golden Retriever", rating: "5.0", date: "3 days ago", text: "Bruno loved playing with Simba! Super clean terrace and constant photo updates every 2 hours." },
+          { parent: "Rohit M.", pet: "Beagle", rating: "4.9", date: "2 weeks ago", text: "Best home boarding experience in North Delhi. Zero cages and Riya follows feeding timings strictly." }
+        ]
+      },
+      {
+        id: "pooler_2",
+        name: "Kabir's Garden Villa",
+        uspBadge: "Private Fenced Lawn & Fresh Home-Cooked Meals",
+        uspTagline: "Best for energetic breeds & shy pets needing quiet, spacious outdoor grass play.",
+        area: "Swaroop Nagar • 0.9 km away",
+        rating: "4.8",
+        stays: 34,
+        pricePerNight: 449,
+        hostPhoto: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=300&q=80",
+        homePhoto: "https://images.unsplash.com/photo-1548199973-03cce0bbc87b?auto=format&fit=crop&w=600&q=80",
+        gallery: [
+          "https://images.unsplash.com/photo-1548199973-03cce0bbc87b?auto=format&fit=crop&w=600&q=80",
+          "https://images.unsplash.com/photo-1583511655857-d19b40a7a54e?auto=format&fit=crop&w=600&q=80",
+          "https://images.unsplash.com/photo-1601758124510-52d02ddb7cbd?auto=format&fit=crop&w=600&q=80"
+        ],
+        perks: ["Fenced Lawn Play Area", "Home-Cooked Chicken & Rice", "24/7 Supervision"],
+        offerings: [
+          "1,400 sq.ft Private Fenced Grass Lawn for Safe Off-Leash Fetch",
+          "Freshly Prepared Home-Cooked Chicken, Pumpkin & Rice Meals Included",
+          "Separate Quiet Ground-Floor Room for Senior or Shy Pets",
+          "24/7 On-Site Host Presence + Instant Doorstep Pick-up & Drop Option"
+        ],
+        reviews: [
+          { parent: "Sneha V.", pet: "Indie", rating: "4.9", date: "1 week ago", text: "Kabir is so gentle with shy dogs. My Indie felt right at home in the garden lawn." },
+          { parent: "Vikram S.", pet: "Labrador", rating: "4.8", date: "1 month ago", text: "Loved the fresh home-cooked meals and daily evening play videos. Will definitely rebook." }
+        ]
+      }
+    ];
+
+    var CARE_SERVICES = [
+      {
+        id: "srv_groom_full",
+        vertical: "care",
+        title: "Full Organic Spa & Tick Bath",
+        duration: "75 Mins",
+        price: 899,
+        mrp: 1199,
+        rating: "4.9",
+        image: "https://images.unsplash.com/photo-1516734212186-a967f81ad0d7?auto=format&fit=crop&w=600&q=80",
+        includes: ["Oatmeal & Neem Anti-Tick Bath", "Blow Dry & Coat De-shedding", "Nail Clipping & Ear Cleaning"]
+      },
+      {
+        id: "srv_vet_consult",
+        vertical: "care",
+        title: "Doorstep Vet Checkup & Vaccination",
+        duration: "30 Mins",
+        price: 599,
+        mrp: 799,
+        rating: "5.0",
+        image: "https://images.unsplash.com/photo-1628009368231-7bb7cfcb0def?auto=format&fit=crop&w=600&q=80",
+        includes: ["Full Physical Vitals Check", "Annual Booster / Deworming", "Digital Prescription Update"]
+      },
+      {
+        id: "srv_walk_pack",
+        vertical: "care",
+        title: "GPS-Tracked Solo Walk & Play",
+        duration: "45 Mins",
+        price: 249,
+        mrp: 349,
+        rating: "4.8",
+        image: "https://images.unsplash.com/photo-1601758124510-52d02ddb7cbd?auto=format&fit=crop&w=600&q=80",
+        includes: ["Live Route & Duration Log", "Paw Wipe & Fresh Water", "Start & End Check-in"]
+      }
+    ];
+
+    var EXPRESS_CATEGORIES = [
+      { name: "All", emoji: "🐾" },
+      { name: "Dog Food", emoji: "🐶" },
+      { name: "Dog Treats", emoji: "🦴" },
+      { name: "Dog Toys", emoji: "🎾" },
+      { name: "Cat Food", emoji: "🐱" },
+      { name: "Cat Treats", emoji: "🐟" },
+      { name: "Cat Toys", emoji: "🧶" },
+      { name: "Grooming & Hygiene", emoji: "🛁" },
+      { name: "Health & Supplements", emoji: "💊" },
+      { name: "Beds & Bowls", emoji: "🛏️" },
+      { name: "Leashes & Collars", emoji: "🦮" },
+      { name: "Birds", emoji: "🦜" },
+      { name: "Fish & Aquatics", emoji: "🐠" },
+      { name: "Rabbits & Hamsters", emoji: "🐇" }
+    ];
+
+    var DEFAULT_PRODUCTS = [
+      { id: "p_1", hubId: "hub_swaroop", name: "Royal Canin Maxi Puppy Kibble", category: "Dog Food", size: "1.2 kg", price: 1150, mrp: 1340, rating: "4.9", isPet: false, bestSeller: true, image: "https://images.unsplash.com/photo-1589924691995-400dc9ecc119?auto=format&fit=crop&w=600&q=80", desc: "Balanced puppy growth nutrition with DHA and prebiotics." },
+      { id: "p_2", hubId: "hub_swaroop", name: "Whiskas Ocean Fish Adult Dry", category: "Cat Food", size: "1.2 kg", price: 649, mrp: 799, rating: "4.8", isPet: false, bestSeller: true, image: "https://images.unsplash.com/photo-1574158622682-e40e69881006?auto=format&fit=crop&w=600&q=80", desc: "Crunchy ocean fish pockets enriched with Omega 6 & Taurine." },
+      { id: "p_3", hubId: "hub_swaroop", name: "Himalayan Yak Cheese Chew Bar", category: "Dog Treats", size: "Pack of 2", price: 349, mrp: 449, rating: "4.9", isPet: false, bestSeller: true, image: "https://images.unsplash.com/photo-1582798358481-d199fb7347bb?auto=format&fit=crop&w=600&q=80", desc: "100% natural long-lasting protein dental chew for dogs." },
+      { id: "p_3b", hubId: "hub_swaroop", name: "Temptations Creamy Salmon Cat Treats", category: "Cat Treats", size: "85 g", price: 189, mrp: 225, rating: "4.9", isPet: false, bestSeller: true, image: "https://images.unsplash.com/photo-1514888286974-6c03e2ca1dba?auto=format&fit=crop&w=600&q=80", desc: "Crunchy outside with soft salmon center for indoor cats." },
+      { id: "p_4", hubId: "hub_swaroop", name: "Oatmeal & Neem Anti-Tick Wash", category: "Grooming & Hygiene", size: "250 ml", price: 299, mrp: 399, rating: "4.8", isPet: false, bestSeller: false, image: "https://images.unsplash.com/photo-1516734212186-a967f81ad0d7?auto=format&fit=crop&w=600&q=80", desc: "Soothing pH-balanced herbal shampoo for sensitive skin." },
+      { id: "p_5", hubId: "hub_swaroop", name: "Braided Cotton Rope & Squeak Ball", category: "Dog Toys", size: "Medium", price: 249, mrp: 349, rating: "4.7", isPet: false, bestSeller: false, image: "https://images.unsplash.com/photo-1576201836106-db1758fd1c97?auto=format&fit=crop&w=600&q=80", desc: "Durable tug-of-war rope toy that cleans dog teeth naturally." },
+      { id: "p_5b", hubId: "hub_swaroop", name: "Organic Catnip Feather Teaser Wand", category: "Cat Toys", size: "2-Piece Set", price: 219, mrp: 299, rating: "4.9", isPet: false, bestSeller: false, image: "https://images.unsplash.com/photo-1545249390-6bdfa286032f?auto=format&fit=crop&w=600&q=80", desc: "Interactive bell & feather wand with silvervine catnip." },
+      { id: "p_6", hubId: "hub_swaroop", name: "Salmon Coat & Immunity Drops", category: "Health & Supplements", size: "200 ml", price: 499, mrp: 649, rating: "4.9", isPet: false, bestSeller: false, image: "https://images.unsplash.com/photo-1628009368231-7bb7cfcb0def?auto=format&fit=crop&w=600&q=80", desc: "Cold-pressed Omega-3 & 6 supplement for shedding control." },
+      { id: "p_7", hubId: "hub_swaroop", name: "Anti-Skid Stainless Steel Bowl Set", category: "Beds & Bowls", size: "Twin 500ml", price: 379, mrp: 499, rating: "4.8", isPet: false, bestSeller: false, image: "https://images.unsplash.com/photo-1548199973-03cce0bbc87b?auto=format&fit=crop&w=600&q=80", desc: "Rubber-base rustproof food and water feeder bowls." },
+      { id: "p_8", hubId: "hub_swaroop", name: "Reflective No-Pull Mesh Harness", category: "Leashes & Collars", size: "Medium", price: 549, mrp: 749, rating: "4.9", isPet: false, bestSeller: false, image: "https://images.unsplash.com/photo-1601758124510-52d02ddb7cbd?auto=format&fit=crop&w=600&q=80", desc: "Breathable padded chest harness with night-glow stitching." },
+      { id: "p_9", hubId: "hub_swaroop", name: "Sunburst Exotic Bird Seed Mix", category: "Birds", size: "900 g", price: 329, mrp: 420, rating: "4.8", isPet: false, bestSeller: false, image: "https://images.unsplash.com/photo-1552728089-57bdde30beb3?auto=format&fit=crop&w=600&q=80", desc: "Vitamin-fortified millet and sunflower blend for budgies & cockatiels." },
+      { id: "p_9b", hubId: "hub_swaroop", name: "Optimum Spirulina Tropical Fish Pellets", category: "Fish & Aquatics", size: "200 g", price: 199, mrp: 260, rating: "4.8", isPet: false, bestSeller: false, image: "https://images.unsplash.com/photo-1522069169874-c58ec4b76be5?auto=format&fit=crop&w=600&q=80", desc: "Non-clouding floating micro-pellets for goldfish, guppies & bettas." },
+      { id: "p_9c", hubId: "hub_swaroop", name: "Timothy Hay & Herb Crunch Pellets", category: "Rabbits & Hamsters", size: "1 kg", price: 389, mrp: 480, rating: "4.9", isPet: false, bestSeller: false, image: "https://images.unsplash.com/photo-1585110396000-c9ffd4e4b308?auto=format&fit=crop&w=600&q=80", desc: "High-fiber sun-cured hay & pellet mix for rabbits and guinea pigs." },
+
+      { id: "p_10", hubId: "hub_model", name: "Royal Canin Maxi Puppy Kibble", category: "Dog Food", size: "1.2 kg", price: 1150, mrp: 1340, rating: "4.9", isPet: false, bestSeller: true, image: "https://images.unsplash.com/photo-1589924691995-400dc9ecc119?auto=format&fit=crop&w=600&q=80", desc: "Balanced puppy growth nutrition with DHA and prebiotics." },
+      { id: "p_11", hubId: "hub_model", name: "Sheba Tuna Fillets Gravy Pouches", category: "Cat Food", size: "Pack of 12", price: 720, mrp: 840, rating: "4.9", isPet: false, bestSeller: true, image: "https://images.unsplash.com/photo-1574158622682-e40e69881006?auto=format&fit=crop&w=600&q=80", desc: "Tender real tuna fillets in savory gravy for adult cats." },
+      { id: "p_12", hubId: "hub_model", name: "Orthopedic Sage Memory Pet Bed", category: "Beds & Bowls", size: "Large", price: 1399, mrp: 1899, rating: "4.9", isPet: false, bestSeller: true, image: "https://images.unsplash.com/photo-1541781774459-bb2af2f05b55?auto=format&fit=crop&w=600&q=80", desc: "Washable organic cotton cover with joint-relief bolster." },
+      { id: "p_13", hubId: "hub_model", name: "Dental Mint Dog Chew Sticks", category: "Dog Treats", size: "28 Sticks", price: 429, mrp: 520, rating: "4.8", isPet: false, bestSeller: false, image: "https://images.unsplash.com/photo-1582798358481-d199fb7347bb?auto=format&fit=crop&w=600&q=80", desc: "Daily X-shaped dental treat that reduces tartar buildup." },
+
+      { id: "p_14", hubId: "hub_rohini", name: "Pedigree Pro Expert Puppy Starter", category: "Dog Food", size: "1.2 kg", price: 540, mrp: 630, rating: "4.8", isPet: false, bestSeller: true, image: "https://images.unsplash.com/photo-1568640347023-a616a30bc3bd?auto=format&fit=crop&w=600&q=80", desc: "Colostrum & prebiotics for mother and weaning puppies." },
+      { id: "p_15", hubId: "hub_rohini", name: "Sunburst Exotic Bird Seed Mix", category: "Birds", size: "900 g", price: 329, mrp: 420, rating: "4.8", isPet: false, bestSeller: true, image: "https://images.unsplash.com/photo-1552728089-57bdde30beb3?auto=format&fit=crop&w=600&q=80", desc: "Vitamin-fortified millet and sunflower blend." },
+
+      { id: "pet_golden", hubId: "hub_swaroop", name: "Golden Retriever Puppy", category: "Dog", size: "8 Weeks • Male", price: 14999, mrp: 18500, rating: "5.0", isPet: true, bestSeller: false, image: "https://images.unsplash.com/photo-1633722715463-d30f4f325e24?auto=format&fit=crop&w=600&q=80", desc: "Friendly family companion puppy with KCI microchip & vaccine card." },
+      { id: "pet_pug", hubId: "hub_model", name: "Pug Fawn Puppy", category: "Dog", size: "7 Weeks • Female", price: 12999, mrp: 15999, rating: "4.9", isPet: true, bestSeller: false, image: "https://images.unsplash.com/photo-1517849845537-4d257902454a?auto=format&fit=crop&w=600&q=80", desc: "Playful indoor companion pug puppy, dewormed and vet certified." },
+      { id: "pet_persian", hubId: "hub_swaroop", name: "Persian Doll-Face Kitten", category: "Cat", size: "9 Weeks • Triple Coat", price: 11499, mrp: 14000, rating: "4.9", isPet: true, bestSeller: false, image: "https://images.unsplash.com/photo-1514888286974-6c03e2ca1dba?auto=format&fit=crop&w=600&q=80", desc: "Litter-trained pure white Persian kitten with starter grooming kit." }
+    ];
+
+    var DEFAULT_COUPONS = [
+      { code: "PETLOVE50", discount: 50, minOrder: 399, active: true },
+      { code: "PAWS100", discount: 100, minOrder: 799, active: true }
+    ];
+
+    // =========================================================
+    // 2. APPLICATION STATE
+    // =========================================================
+    var state = window.state = {
+      pincode: safeStorage.getItem("tps_pincode") || "110042",
+      customerName: safeStorage.getItem("tps_cust_name") || "Guest Pet Parent",
+      customerPhone: safeStorage.getItem("tps_cust_phone") || "",
+      customerLoggedIn: safeStorage.getItem("tps_cust_logged") === "1",
+      authTab: "login",
+      authError: "",
+      localAccounts: (function() {
+        try { return JSON.parse(safeStorage.getItem("tps_local_accounts") || "{}"); } catch (e) { return {}; }
+      })(),
+      savedAddresses: (function() {
+        try {
+          var raw = safeStorage.getItem("tps_saved_addrs");
+          if (raw) return JSON.parse(raw);
+        } catch (e) {}
+        return [];
+      })(),
+      selectedAddressId: safeStorage.getItem("tps_sel_addr_id") || "",
+      get customerAddress() {
+        var self = this;
+        if (!this.savedAddresses || !this.savedAddresses.length) return "Add delivery address in Profile";
+        var found = this.savedAddresses.find(function(a) { return a.id === self.selectedAddressId; }) || this.savedAddresses[0];
+        return found ? found.text : "Add delivery address in Profile";
+      },
+
+      pincodes: DEFAULT_PINCODES.slice(),
+      hubs: DEFAULT_HUBS.slice(),
+      careVendors: DEFAULT_CARE_VENDORS.slice(),
+      poolers: (function() {
+        try {
+          var raw = safeStorage.getItem("tps_poolers");
+          if (raw) return JSON.parse(raw);
+        } catch (e) {}
+        return COMMUNITY_POOLERS.slice();
+      })(),
+      services: (function() {
+        try {
+          var raw = safeStorage.getItem("tps_services");
+          if (raw) return JSON.parse(raw);
+        } catch (e) {}
+        return CARE_SERVICES.slice();
+      })(),
+      products: DEFAULT_PRODUCTS.slice(),
+      coupons: DEFAULT_COUPONS.slice(),
+      orders: [],
+      bookings: [],
+
+      pets: (function() {
+        try {
+          var raw = safeStorage.getItem("tps_user_pets");
+          if (raw) return JSON.parse(raw);
+        } catch (e) {}
+        return [];
+      })(),
+      activePetId: safeStorage.getItem("tps_active_pet_id") || "",
+
+      storeMode: "care",
+      careTab: "pooling",
+      expressTab: "shop",
+      poolingType: "hub",
+      selectedPoolerId: "pooler_1",
+      poolingNights: 2,
+      poolingDate: "Tomorrow",
+      selectedServiceId: "srv_groom_full",
+      careDate: "Tomorrow",
+      careSlot: "11:00 AM",
+
+      selectedCategory: "All",
+      searchQuery: "",
+      cart: {},
+      wishlist: [],
+      appliedCoupon: "",
+      tipAmount: 0,
+      deliveryInstruction: "Leave at door",
+      customNote: "",
+      orderForOther: false,
+      receiverName: "",
+      receiverPhone: "",
+      paymentMode: "UPI at Doorstep",
+
+      modal: null,
+      modalProviderId: null,
+      editingItemId: null,
+      profileHistoryTab: "qc",
+
+      headerTapCount: 0,
+      headerTapTimer: null,
+      staffRole: null,
+      staffEntityId: null,
+      adminVertical: "care",
+      adminQcSubTab: "orders",
+      adminCareSubTab: "bookings",
+      firestoreConnected: false
+    };
+
+    // =========================================================
+    // 3. CORE HELPERS
+    // =========================================================
+    function showToast(msg) {
+      var el = document.getElementById("toast");
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.remove("opacity-0");
+      clearTimeout(el._t);
+      el._t = setTimeout(function() { el.classList.add("opacity-0"); }, 2300);
+    }
+
+    function getPinConfig() {
+      return state.pincodes.find(function(p) { return p.pincode === state.pincode; }) || state.pincodes[0];
+    }
+
+    function getActiveHub() {
+      var cfg = getPinConfig();
+      return state.hubs.find(function(h) { return h.id === cfg.qcHubId; }) || state.hubs[0];
+    }
+
+    function getActivePet() {
+      if (!state.pets || !state.pets.length) return null;
+      return state.pets.find(function(p) { return p.id === state.activePetId; }) || state.pets[0];
+    }
+
+    function isPetPoolingCleared(pet) {
+      if (!pet || !pet.vaccines) return false;
+      return Boolean(pet.vaccines.rabies && pet.vaccines.dhppi && pet.vaccines.kennelCough);
+    }
+
+    function persistCurrentUserAccount() {
+      if (!state.customerLoggedIn || !state.customerPhone) return;
+      var prev = state.localAccounts[state.customerPhone] || {};
+      var updated = Object.assign({}, prev, {
+        phone: state.customerPhone,
+        name: state.customerName,
+        savedAddresses: state.savedAddresses,
+        selectedAddressId: state.selectedAddressId,
+        pets: state.pets,
+        activePetId: state.activePetId,
+        updatedAtISO: new Date().toISOString()
+      });
+      state.localAccounts[state.customerPhone] = updated;
+      safeStorage.setItem("tps_local_accounts", JSON.stringify(state.localAccounts));
+      syncDoc("customers", state.customerPhone, updated);
+    }
+
+    function isPetPoolingCleared(pet) {
+      if (!pet || !pet.vaccines) return false;
+      return Boolean(pet.vaccines.rabies && pet.vaccines.dhppi && pet.vaccines.kennelCough);
+    }
+
+    function getCartTotals() {
+      var entries = Object.values(state.cart || {});
+      var count = 0;
+      var itemTotal = 0;
+      var mrpTotal = 0;
+      entries.forEach(function(item) {
+        var prod = state.products.find(function(p) { return p.id === item.productId; }) || DEFAULT_PRODUCTS.find(function(p) { return p.id === item.productId; });
+        if (prod && item.qty > 0) {
+          count += item.qty;
+          itemTotal += prod.price * item.qty;
+          mrpTotal += (prod.mrp || prod.price) * item.qty;
+        }
+      });
+      var freeDelivery = itemTotal >= 499;
+      var freeGift = itemTotal >= 799;
+      var deliveryFee = itemTotal === 0 || freeDelivery ? 0 : 40;
+      var coupon = state.coupons.find(function(c) { return c.active && c.code === (state.appliedCoupon || "").toUpperCase(); });
+      var discount = coupon && itemTotal >= coupon.minOrder ? coupon.discount : 0;
+      var tip = Number(state.tipAmount) || 0;
+      var grandTotal = Math.max(0, itemTotal + deliveryFee - discount + tip);
+      var totalSaved = Math.max(0, (mrpTotal - itemTotal) + (freeDelivery && itemTotal > 0 ? 40 : 0) + (freeGift ? 149 : 0) + discount);
+      return {
+        count: count,
+        itemTotal: itemTotal,
+        mrpTotal: mrpTotal,
+        deliveryFee: deliveryFee,
+        freeDelivery: freeDelivery,
+        freeGift: freeGift,
+        discount: discount,
+        tip: tip,
+        grandTotal: grandTotal,
+        totalSaved: totalSaved
+      };
+    }
+
+    // =========================================================
+    // 4. INTERACTION HANDLERS
+    // =========================================================
+    function parseFirestoreDocFields(docJson) {
+      if (!docJson || !docJson.fields) return null;
+      var out = {};
+      Object.keys(docJson.fields).forEach(function(k) {
+        var f = docJson.fields[k];
+        if (f.stringValue !== undefined) {
+          var sv = f.stringValue;
+          if ((sv.startsWith("[") && sv.endsWith("]")) || (sv.startsWith("{") && sv.endsWith("}"))) {
+            try { out[k] = JSON.parse(sv); return; } catch (e) {}
+          }
+          out[k] = sv;
+        } else if (f.integerValue !== undefined) out[k] = Number(f.integerValue);
+        else if (f.doubleValue !== undefined) out[k] = Number(f.doubleValue);
+        else if (f.booleanValue !== undefined) out[k] = Boolean(f.booleanValue);
+      });
+      return out;
+    }
+
+    window.switchAuthTab = function(tab) {
+      state.authTab = tab;
+      state.authError = "";
+      render();
+    };
+
+    window.handleCustomerAuth = function(mode) {
+      var phoneRaw = (document.getElementById("authPhoneInp") ? document.getElementById("authPhoneInp").value : "").replace(/\D/g, "");
+      var pass = (document.getElementById("authPassInp") ? document.getElementById("authPassInp").value : "").trim();
+      var name = (document.getElementById("authNameInp") ? document.getElementById("authNameInp").value : "").trim();
+
+      if (phoneRaw.length < 10) {
+        state.authError = "Enter a valid 10-digit mobile number.";
+        render();
+        return;
+      }
+      if (pass.length < 4) {
+        state.authError = "Password must be at least 4 characters.";
+        render();
+        return;
+      }
+      if (mode === "signup" && !name) {
+        state.authError = "Enter your full name to create an account.";
+        render();
+        return;
+      }
+
+      var phone = phoneRaw.slice(-10);
+      state.authError = "";
+
+      var finishAuth = function(existing) {
+        if (mode === "login") {
+          if (!existing) {
+            state.authError = "No account found for +91 " + phone + ". Switch to Create Account.";
+            render();
+            return;
+          }
+          if (String(existing.password || "") !== pass) {
+            state.authError = "Incorrect password. Please try again.";
+            render();
+            return;
+          }
+          state.customerName = existing.name || "Pet Parent";
+          state.customerPhone = phone;
+          state.customerLoggedIn = true;
+          state.savedAddresses = Array.isArray(existing.savedAddresses) ? existing.savedAddresses : [];
+          state.selectedAddressId = existing.selectedAddressId || (state.savedAddresses[0] ? state.savedAddresses[0].id : "");
+          state.pets = Array.isArray(existing.pets) ? existing.pets : [];
+          state.activePetId = existing.activePetId || (state.pets[0] ? state.pets[0].id : "");
+          state.localAccounts[phone] = existing;
+        } else {
+          if (existing) {
+            state.authError = "+91 " + phone + " is already registered. Please Sign In.";
+            render();
+            return;
+          }
+          // Fresh new account starts with clean empty addresses & pets
+          state.customerName = name;
+          state.customerPhone = phone;
+          state.customerLoggedIn = true;
+          state.savedAddresses = [];
+          state.selectedAddressId = "";
+          state.pets = [];
+          state.activePetId = "";
+          var newRecord = {
+            phone: phone,
+            name: state.customerName,
+            password: pass,
+            savedAddresses: [],
+            selectedAddressId: "",
+            pets: [],
+            activePetId: "",
+            updatedAtISO: new Date().toISOString()
+          };
+          state.localAccounts[phone] = newRecord;
+          syncDoc("customers", phone, newRecord);
+        }
+
+        safeStorage.setItem("tps_local_accounts", JSON.stringify(state.localAccounts));
+        safeStorage.setItem("tps_cust_logged", "1");
+        safeStorage.setItem("tps_cust_name", state.customerName);
+        safeStorage.setItem("tps_cust_phone", state.customerPhone);
+        safeStorage.setItem("tps_saved_addrs", JSON.stringify(state.savedAddresses));
+        safeStorage.setItem("tps_sel_addr_id", state.selectedAddressId);
+        safeStorage.setItem("tps_user_pets", JSON.stringify(state.pets));
+        safeStorage.setItem("tps_active_pet_id", state.activePetId);
+        hydrateCloudSessionOnBoot();
+        render();
+        showToast("Welcome, " + state.customerName + "!");
+      };
+
+      var localHit = state.localAccounts[phone] || null;
+      if (typeof fetch === "function") {
+        fetch(FIRESTORE_BASE + "/customers/" + encodeURIComponent(phone))
+          .then(function(res) { return res.ok ? res.json() : null; })
+          .then(function(docJson) {
+            var cloudRec = parseFirestoreDocFields(docJson);
+            finishAuth(cloudRec || localHit);
+          })
+          .catch(function() { finishAuth(localHit); });
+      } else {
+        finishAuth(localHit);
+      }
+    };
+
+    window.logoutCustomer = function() {
+      state.customerLoggedIn = false;
+      state.customerName = "Guest Pet Parent";
+      state.customerPhone = "";
+      state.savedAddresses = [];
+      state.selectedAddressId = "";
+      state.pets = [];
+      state.activePetId = "";
+      state.authTab = "login";
+      state.authError = "";
+      safeStorage.removeItem("tps_cust_logged");
+      safeStorage.removeItem("tps_cust_phone");
+      safeStorage.removeItem("tps_saved_addrs");
+      safeStorage.removeItem("tps_sel_addr_id");
+      safeStorage.removeItem("tps_user_pets");
+      safeStorage.removeItem("tps_active_pet_id");
+      safeStorage.setItem("tps_cust_name", state.customerName);
+      render();
+      showToast("Signed out");
+    };
+
+    window.saveCustomerDetails = function() {
+      var nameEl = document.getElementById("custNameInp");
+      var phoneEl = document.getElementById("custPhoneInp");
+      var name = nameEl ? nameEl.value.trim() : "";
+      var phone = phoneEl ? phoneEl.value.replace(/\D/g, "").slice(-10) : "";
+      if (name) state.customerName = name;
+      if (phone) state.customerPhone = phone;
+      safeStorage.setItem("tps_cust_name", state.customerName);
+      safeStorage.setItem("tps_cust_phone", state.customerPhone);
+      persistCurrentUserAccount();
+      state.modal = null;
+      render();
+      showToast("Profile saved");
+    };
+
+    window.addSavedAddress = function() {
+      var labelEl = document.getElementById("newAddrLabel");
+      var textEl = document.getElementById("newAddrText");
+      var label = labelEl ? labelEl.value.trim() : "Home";
+      var text = textEl ? textEl.value.trim() : "";
+      if (!text) return showToast("Please enter full street address");
+      var id = "addr_" + Date.now();
+      state.savedAddresses.push({ id: id, label: label, text: text });
+      state.selectedAddressId = id;
+      safeStorage.setItem("tps_saved_addrs", JSON.stringify(state.savedAddresses));
+      safeStorage.setItem("tps_sel_addr_id", id);
+      persistCurrentUserAccount();
+      render();
+      showToast("Saved " + label + " address");
+    };
+
+    window.selectSavedAddress = function(id) {
+      state.selectedAddressId = id;
+      safeStorage.setItem("tps_sel_addr_id", id);
+      persistCurrentUserAccount();
+      render();
+      showToast("Active delivery address switched");
+    };
+
+    window.deleteSavedAddress = function(id) {
+      state.savedAddresses = state.savedAddresses.filter(function(a) { return a.id !== id; });
+      if (state.selectedAddressId === id) state.selectedAddressId = state.savedAddresses[0] ? state.savedAddresses[0].id : "";
+      safeStorage.setItem("tps_saved_addrs", JSON.stringify(state.savedAddresses));
+      safeStorage.setItem("tps_sel_addr_id", state.selectedAddressId);
+      persistCurrentUserAccount();
+      render();
+      showToast("Address removed");
+    };
+
+    window.applyPincode = function(rawPin) {
+      var inp = document.getElementById("pinGateInp");
+      var pin = String(rawPin || (inp ? inp.value : "")).replace(/\D/g, "").slice(0, 6);
+      if (pin.length !== 6) return showToast("Enter a valid 6-digit pincode");
+      var found = state.pincodes.find(function(p) { return p.pincode === pin && p.active; });
+      if (!found) {
+        syncDoc("expansionRequests", pin + "_" + Date.now(), { pincode: pin, requestedAtISO: new Date().toISOString() });
+        return showToast("Expanding to " + pin + " soon! Try 110042, 110009, or 110085.");
+      }
+      if (state.pincode !== pin && Object.keys(state.cart).length > 0) {
+        state.cart = {};
+        showToast("Switched to " + found.areaName + " • Cart refreshed for local hub");
+      } else {
+        showToast("Serving " + found.areaName + " (" + pin + ")");
+      }
+      state.pincode = pin;
+      state.pincodeConfirmed = true;
+      safeStorage.setItem("tps_pincode", pin);
+      safeStorage.setItem("tps_pin_ok", "1");
+      state.modal = null;
+      render();
+    };
+
+    window.setStoreMode = function(mode) { state.storeMode = mode; render(); };
+    window.setCareTab = function(tab) { state.careTab = tab; render(); };
+    window.setExpressTab = function(tab) { state.expressTab = tab; render(); };
+
+    window.updateCartQty = function(prodId, delta) {
+      var cur = state.cart[prodId] ? state.cart[prodId].qty : 0;
+      var next = cur + delta;
+      if (next <= 0) {
+        delete state.cart[prodId];
+      } else {
+        state.cart[prodId] = { productId: prodId, qty: next };
+        if (delta > 0) showToast("Added to Express Cart");
+      }
+      render();
+    };
+
+    window.toggleWishlistItem = function(prodId) {
+      var idx = state.wishlist.indexOf(prodId);
+      if (idx >= 0) {
+        state.wishlist.splice(idx, 1);
+        showToast("Removed from Wishlist");
+      } else {
+        state.wishlist.push(prodId);
+        showToast("Saved to Wishlist ❤️");
+      }
+      render();
+    };
+
+    window.placeExpressOrder = function() {
+      var totals = getCartTotals();
+      if (totals.count === 0) return showToast("Your cart is empty");
+      if (!state.savedAddresses.length) {
+        state.modal = "profile";
+        render();
+        return showToast("Please add a delivery address first");
+      }
+      var hub = getActiveHub();
+      var items = Object.values(state.cart).map(function(entry) {
+        var p = state.products.find(function(x) { return x.id === entry.productId; }) || DEFAULT_PRODUCTS.find(function(x) { return x.id === entry.productId; });
+        return { name: p.name + " (" + p.size + ")", qty: entry.qty, price: p.price };
+      });
+      var ord = {
+        id: "ORD-" + Math.floor(100000 + Math.random() * 900000),
+        pincode: state.pincode,
+        hubId: hub.id,
+        customerName: state.customerName || "Guest Pet Parent",
+        customerPhone: state.customerPhone || "guest",
+        address: state.customerAddress,
+        items: items,
+        total: totals.grandTotal,
+        paymentMode: state.paymentMode,
+        status: "Out for Delivery",
+        createdAtISO: new Date().toISOString()
+      };
+      state.orders.unshift(ord);
+      state.cart = {};
+      state.expressTab = "store";
+      render();
+      showToast("Order " + ord.id + " placed! Arriving in " + hub.eta);
+      syncDoc("orders", ord.id, ord);
+    };
+
+    window.bookPoolingStay = function() {
+      var pet = getActivePet();
+      if (!pet) {
+        state.modal = "add_pet";
+        render();
+        return showToast("Please create your Pet ID first");
+      }
+      if (!isPetPoolingCleared(pet)) {
+        return showToast("Please complete " + pet.name + "'s vaccinations in Pet ID first");
+      }
+      if (!state.savedAddresses.length) {
+        state.modal = "profile";
+        render();
+        return showToast("Please add your address in Profile first");
+      }
+      var cfg = getPinConfig();
+      var pooler = state.poolers.find(function(p) { return p.id === state.selectedPoolerId; }) || state.poolers[0];
+      var isHub = state.poolingType === "hub";
+      var rate = isHub ? 699 : pooler.pricePerNight;
+      var total = rate * state.poolingNights;
+      var bk = {
+        id: "BK-" + Math.floor(1000 + Math.random() * 9000),
+        pincode: state.pincode,
+        serviceVertical: "pooling",
+        assignedVendorId: cfg.poolingVendorId || "own_hub",
+        title: (isHub ? "Our Hub Care" : pooler.name) + " (" + state.poolingNights + " Nights)",
+        petName: pet.name,
+        customerName: state.customerName || "Guest Pet Parent",
+        customerPhone: state.customerPhone || "guest",
+        address: state.customerAddress,
+        dateSlot: state.poolingDate + " • " + state.poolingNights + " Night(s)",
+        total: total,
+        status: "Confirmed",
+        createdAtISO: new Date().toISOString()
+      };
+      state.bookings.unshift(bk);
+      render();
+      showToast("Pooling stay " + bk.id + " booked for " + pet.name + "!");
+      syncDoc("bookings", bk.id, bk);
+    };
+
+    window.bookCareService = function() {
+      var pet = getActivePet();
+      if (!pet) {
+        state.modal = "add_pet";
+        render();
+        return showToast("Please create your Pet ID first");
+      }
+      if (!state.savedAddresses.length) {
+        state.modal = "profile";
+        render();
+        return showToast("Please add your address in Profile first");
+      }
+      var cfg = getPinConfig();
+      var srv = state.services.find(function(s) { return s.id === state.selectedServiceId; }) || state.services[0];
+      if (!srv) return showToast("Please select a service");
+      var bk = {
+        id: "BK-" + Math.floor(1000 + Math.random() * 9000),
+        pincode: state.pincode,
+        serviceVertical: "care",
+        assignedVendorId: cfg.careVendorId || "own_hub",
+        title: srv.title,
+        petName: pet.name,
+        customerName: state.customerName || "Guest Pet Parent",
+        customerPhone: state.customerPhone || "guest",
+        address: state.customerAddress,
+        dateSlot: state.careDate + " • " + state.careSlot,
+        total: srv.price,
+        status: "Confirmed",
+        createdAtISO: new Date().toISOString()
+      };
+      state.bookings.unshift(bk);
+      render();
+      showToast(srv.title + " booked for " + pet.name + "!");
+      syncDoc("bookings", bk.id, bk);
+    };
+
+    window.triggerVetSOS = function() {
+      var hub = getActiveHub();
+      var pet = getActivePet();
+      var petInfo = pet ? (pet.name + " (" + pet.breed + ", " + pet.weightKg + "kg)") : "Not added yet";
+      var msg = encodeURIComponent(
+        "🚨 24/7 VET SOS ALERT — The Pet Shop\nParent: " + state.customerName + " (" + (state.customerPhone || "Guest") + ")\nPet: " + petInfo + "\nPincode: " + state.pincode + "\nAddress: " + state.customerAddress + "\nPlease connect an emergency vet immediately!"
+      );
+      window.open("https://wa.me/" + hub.phone + "?text=" + msg, "_blank");
+    };
+
+    window.inquireBreed = function(petId) {
+      var item = state.products.find(function(p) { return p.id === petId; });
+      var hub = getActiveHub();
+      var cfg = getPinConfig();
+      if (!item) return;
+      var bk = {
+        id: "BK-" + Math.floor(1000 + Math.random() * 9000),
+        pincode: state.pincode,
+        serviceVertical: "breeds",
+        assignedVendorId: cfg.breedVendorId || "own_hub",
+        title: "Breed Inquiry: " + item.name,
+        petName: item.name,
+        customerName: state.customerName || "Guest Pet Parent",
+        customerPhone: state.customerPhone || "guest",
+        address: state.customerAddress,
+        dateSlot: "Priority Video Call & Visit",
+        total: item.price,
+        status: "Confirmed",
+        createdAtISO: new Date().toISOString()
+      };
+      state.bookings.unshift(bk);
+      syncDoc("bookings", bk.id, bk);
+      render();
+      var msg = encodeURIComponent("Hi The Pet Shop, I am inquiring about " + item.name + " (₹" + item.price + ") for Pincode " + state.pincode + ". Address: " + state.customerAddress);
+      window.open("https://wa.me/" + hub.phone + "?text=" + msg, "_blank");
+    };
+
+    window.togglePetVaccine = function(vacKey) {
+      var pet = getActivePet();
+      if (!pet) return;
+      pet.vaccines[vacKey] = !pet.vaccines[vacKey];
+      safeStorage.setItem("tps_user_pets", JSON.stringify(state.pets));
+      persistCurrentUserAccount();
+      render();
+      showToast(pet.name + "'s health record updated");
+    };
+
+    window.addNewPetProfile = function() {
+      var name = (document.getElementById("newPetName") ? document.getElementById("newPetName").value : "").trim();
+      var species = document.getElementById("newPetSpecies") ? document.getElementById("newPetSpecies").value : "Dog";
+      var breed = (document.getElementById("newPetBreed") ? document.getElementById("newPetBreed").value : "Indie").trim();
+      var weightKg = Number(document.getElementById("newPetWeight") ? document.getElementById("newPetWeight").value : 10) || 10;
+      if (!name) return showToast("Enter pet's name");
+      var id = "pet_" + Date.now();
+      state.pets.push({
+        id: id,
+        name: name,
+        species: species,
+        breed: breed,
+        age: "1 Year",
+        weightKg: weightKg,
+        microchip: "IND-" + Math.floor(100000000 + Math.random() * 900000000),
+        allergies: "None",
+        vaccines: { rabies: true, dhppi: true, kennelCough: true }
+      });
+      state.activePetId = id;
+      safeStorage.setItem("tps_user_pets", JSON.stringify(state.pets));
+      safeStorage.setItem("tps_active_pet_id", id);
+      persistCurrentUserAccount();
+      state.modal = null;
+      render();
+      showToast(name + "'s Pet ID created!");
+    };
+
+    window.openProviderDetails = function(providerId) {
+      state.modalProviderId = providerId;
+      state.modal = "provider_detail";
+      render();
+    };
+
+    window.selectProviderAndClose = function(providerId) {
+      if (providerId === "hub") {
+        state.poolingType = "hub";
+      } else {
+        state.poolingType = "community";
+        state.selectedPoolerId = providerId;
+      }
+      state.modal = null;
+      render();
+      showToast("Stay provider selected");
+    };
+
+    window.handleBrandTap = function() {
+      state.headerTapCount++;
+      clearTimeout(state.headerTapTimer);
+      state.headerTapTimer = setTimeout(function() { state.headerTapCount = 0; }, 1800);
+      if (state.headerTapCount >= 5) {
+        state.headerTapCount = 0;
+        state.modal = "staff_pin";
+        render();
+      }
+    };
+
+    window.verifyStaffPin = function() {
+      var pin = (document.getElementById("staffPinInp") ? document.getElementById("staffPinInp").value : "").trim();
+      if (pin === "7416" || pin === "9999") {
+        state.staffRole = "admin";
+        state.staffEntityId = null;
+        state.modal = null;
+        render();
+        return;
+      }
+      var qcHub = state.hubs.find(function(h) { return String(h.vendorPin) === pin; });
+      if (qcHub) {
+        state.staffRole = "qc_vendor";
+        state.staffEntityId = qcHub.id;
+        state.modal = null;
+        render();
+        return;
+      }
+      var careV = state.careVendors.find(function(v) { return String(v.pin) === pin; });
+      if (careV) {
+        state.staffRole = "care_vendor";
+        state.staffEntityId = careV.id;
+        state.modal = null;
+        render();
+        return;
+      }
+      showToast("Unauthorized PIN");
+    };
+
+    window.updateOrderStatus = function(ordId, status) {
+      var ord = state.orders.find(function(o) { return o.id === ordId; });
+      if (!ord) return;
+      ord.status = status;
+      syncDoc("orders", ord.id, ord);
+      render();
+      showToast(ord.id + " marked " + status);
+    };
+
+    window.updateBookingStatus = function(bkId, status) {
+      var bk = state.bookings.find(function(b) { return b.id === bkId; });
+      if (!bk) return;
+      bk.status = status;
+      syncDoc("bookings", bk.id, bk);
+      render();
+      showToast(bk.id + " marked " + status);
+    };
+
+    window.updatePincodeRouting = function(pincode, field, val) {
+      var cfg = state.pincodes.find(function(p) { return p.pincode === pincode; });
+      if (!cfg) return;
+      if (field === "all_three") {
+        cfg.poolingVendorId = val;
+        cfg.careVendorId = val;
+        cfg.breedVendorId = val;
+      } else {
+        cfg[field] = val;
+      }
+      syncDoc("pincodes", cfg.pincode, cfg);
+      render();
+      showToast("Routing updated for " + pincode);
+    };
+
+    window.addCatalogItem = function(existingId) {
+      var name = (document.getElementById("catItemName") ? document.getElementById("catItemName").value : "").trim();
+      var category = document.getElementById("catItemCat") ? document.getElementById("catItemCat").value : "Dog Food";
+      var price = Number(document.getElementById("catItemPrice") ? document.getElementById("catItemPrice").value : 0) || 0;
+      var mrp = Number(document.getElementById("catItemMrp") ? document.getElementById("catItemMrp").value : 0) || Math.round(price * 1.2);
+      var size = (document.getElementById("catItemSize") ? document.getElementById("catItemSize").value : "1 Pack").trim();
+      var desc = (document.getElementById("catItemDesc") ? document.getElementById("catItemDesc").value : "").trim();
+      var image = (document.getElementById("catItemImg") ? document.getElementById("catItemImg").value : "").trim();
+      var isPet = Boolean(document.getElementById("catItemIsPet") && document.getElementById("catItemIsPet").checked);
+      var hubId = state.staffRole === "qc_vendor" ? state.staffEntityId : (document.getElementById("catItemHub") ? document.getElementById("catItemHub").value : state.hubs[0].id);
+      if (!name || !price) return showToast("Enter item name and price");
+
+      var prev = existingId ? state.products.find(function(x) { return x.id === existingId; }) : null;
+      var defaultImg = isPet
+        ? "https://images.unsplash.com/photo-1633722715463-d30f4f325e24?auto=format&fit=crop&w=600&q=80"
+        : "https://images.unsplash.com/photo-1589924691995-400dc9ecc119?auto=format&fit=crop&w=600&q=80";
+
+      var item = {
+        id: existingId || ("p_" + Date.now()),
+        hubId: hubId,
+        name: name,
+        category: isPet ? (category === "Cat" ? "Cat" : "Dog") : category,
+        size: size,
+        price: price,
+        mrp: mrp,
+        rating: prev ? prev.rating : "4.9",
+        isPet: isPet,
+        bestSeller: true,
+        image: image || (prev ? prev.image : defaultImg),
+        desc: desc || (prev ? prev.desc : "Verified hub stock with quality assurance.")
+      };
+
+      if (prev) {
+        var idx = state.products.findIndex(function(x) { return x.id === existingId; });
+        state.products[idx] = item;
+      } else {
+        state.products.unshift(item);
+      }
+      syncDoc("products", item.id, item);
+      state.modal = null;
+      state.editingItemId = null;
+      render();
+      showToast(prev ? "Item updated" : "Published to catalog");
+    };
+
+    window.deleteCatalogItem = function(itemId) {
+      state.products = state.products.filter(function(p) { return p.id !== itemId; });
+      render();
+      showToast("Catalog item deleted");
+    };
+
+    window.saveCareServiceAdmin = function(existingId) {
+      var title = (document.getElementById("srvTitleInp") ? document.getElementById("srvTitleInp").value : "").trim();
+      var duration = (document.getElementById("srvDurInp") ? document.getElementById("srvDurInp").value : "45 Mins").trim();
+      var price = Number(document.getElementById("srvPriceInp") ? document.getElementById("srvPriceInp").value : 0) || 0;
+      var mrp = Number(document.getElementById("srvMrpInp") ? document.getElementById("srvMrpInp").value : 0) || Math.round(price * 1.25);
+      var includesRaw = (document.getElementById("srvIncInp") ? document.getElementById("srvIncInp").value : "").trim();
+      var image = (document.getElementById("srvImgInp") ? document.getElementById("srvImgInp").value : "").trim();
+      if (!title || !price) return showToast("Enter service title and price");
+
+      var prev = existingId ? state.services.find(function(s) { return s.id === existingId; }) : null;
+      var includes = includesRaw ? includesRaw.split("\n").map(function(s) { return s.trim(); }).filter(Boolean) : ["Certified Pet Specialist", "Hygiene & Sanitization Kit"];
+      var item = {
+        id: existingId || ("srv_" + Date.now()),
+        vertical: "care",
+        title: title,
+        duration: duration,
+        price: price,
+        mrp: mrp,
+        rating: prev ? prev.rating : "4.9",
+        image: image || (prev ? prev.image : "https://images.unsplash.com/photo-1516734212186-a967f81ad0d7?auto=format&fit=crop&w=600&q=80"),
+        includes: includes
+      };
+
+      if (prev) {
+        var idx = state.services.findIndex(function(s) { return s.id === existingId; });
+        state.services[idx] = item;
+      } else {
+        state.services.unshift(item);
+      }
+      safeStorage.setItem("tps_services", JSON.stringify(state.services));
+      syncDoc("services", item.id, item);
+      state.modal = null;
+      state.editingItemId = null;
+      render();
+      showToast(prev ? "Service updated" : "Care service published");
+    };
+
+    window.deleteCareServiceAdmin = function(srvId) {
+      if (state.services.length <= 1) return showToast("Keep at least 1 Care service active");
+      state.services = state.services.filter(function(s) { return s.id !== srvId; });
+      if (state.selectedServiceId === srvId) state.selectedServiceId = state.services[0].id;
+      safeStorage.setItem("tps_services", JSON.stringify(state.services));
+      render();
+      showToast("Service removed");
+    };
+
+    window.addHubAndPincodeAdmin = function() {
+      var name = (document.getElementById("hubNameInp") ? document.getElementById("hubNameInp").value : "").trim();
+      var pincode = (document.getElementById("hubPinCodeInp") ? document.getElementById("hubPinCodeInp").value : "").replace(/\D/g, "").slice(0, 6);
+      var area = (document.getElementById("hubAreaInp") ? document.getElementById("hubAreaInp").value : "").trim();
+      var eta = (document.getElementById("hubEtaInp") ? document.getElementById("hubEtaInp").value : "15 Mins").trim();
+      var vendorPin = (document.getElementById("hubStaffPinInp") ? document.getElementById("hubStaffPinInp").value : "").replace(/\D/g, "").slice(0, 4) || "4404";
+      var phone = (document.getElementById("hubPhoneInp") ? document.getElementById("hubPhoneInp").value : "918851546027").replace(/\D/g, "");
+      var address = (document.getElementById("hubAddrInp") ? document.getElementById("hubAddrInp").value : "").trim() || (area + ", Delhi " + pincode);
+      var allowPetSale = Boolean(document.getElementById("hubPetSaleInp") && document.getElementById("hubPetSaleInp").checked);
+
+      if (!name || pincode.length !== 6 || !area) return showToast("Enter Hub Name, 6-digit Pincode & Area");
+
+      var hubId = "hub_" + Date.now();
+      var newHub = {
+        id: hubId,
+        name: name,
+        pincode: pincode,
+        area: area,
+        address: address,
+        phone: phone || "918851546027",
+        eta: eta,
+        vendorPin: vendorPin,
+        allowPetSale: allowPetSale,
+        active: true
+      };
+      state.hubs.push(newHub);
+
+      var existingPin = state.pincodes.find(function(p) { return p.pincode === pincode; });
+      if (existingPin) {
+        existingPin.qcHubId = hubId;
+        existingPin.areaName = area;
+        existingPin.active = true;
+      } else {
+        state.pincodes.push({
+          pincode: pincode,
+          areaName: area,
+          qcHubId: hubId,
+          poolingVendorId: "own_hub",
+          careVendorId: "own_hub",
+          breedVendorId: "own_hub",
+          active: true
+        });
+      }
+      syncDoc("hubs", hubId, newHub);
+      state.modal = null;
+      render();
+      showToast(name + " & Pincode " + pincode + " activated!");
+    };
+
+    window.toggleHubFlag = function(hubId, flag) {
+      var h = state.hubs.find(function(x) { return x.id === hubId; });
+      if (!h) return;
+      h[flag] = !h[flag];
+      syncDoc("hubs", h.id, h);
+      render();
+      showToast(h.name + " updated");
+    };
+
+    window.createCouponAdmin = function() {
+      var code = (document.getElementById("cpCodeInp") ? document.getElementById("cpCodeInp").value : "").trim().toUpperCase();
+      var discount = Number(document.getElementById("cpDiscInp") ? document.getElementById("cpDiscInp").value : 0) || 0;
+      var minOrder = Number(document.getElementById("cpMinInp") ? document.getElementById("cpMinInp").value : 0) || 0;
+      if (!code || !discount) return showToast("Enter coupon code & discount");
+      state.coupons.push({ code: code, discount: discount, minOrder: minOrder, active: true });
+      syncDoc("coupons", code, { code: code, discount: discount, minOrder: minOrder, active: true });
+      render();
+      showToast("Coupon " + code + " created");
+    };
+
+    window.toggleCouponAdmin = function(code) {
+      var c = state.coupons.find(function(x) { return x.code === code; });
+      if (!c) return;
+      c.active = !c.active;
+      render();
+    };
+
+    window.deleteCouponAdmin = function(code) {
+      state.coupons = state.coupons.filter(function(x) { return x.code !== code; });
+      render();
+      showToast("Coupon deleted");
+    };
+
+    window.addCommunityPooler = function() {
+      var name = (document.getElementById("plNameInp") ? document.getElementById("plNameInp").value : "").trim();
+      var area = (document.getElementById("plAreaInp") ? document.getElementById("plAreaInp").value : "").trim();
+      var price = Number(document.getElementById("plPriceInp") ? document.getElementById("plPriceInp").value : 499) || 499;
+      var uspBadge = (document.getElementById("plUspInp") ? document.getElementById("plUspInp").value : "").trim();
+      var uspTagline = (document.getElementById("plTaglineInp") ? document.getElementById("plTaglineInp").value : "").trim();
+      var perksRaw = (document.getElementById("plPerksInp") ? document.getElementById("plPerksInp").value : "").trim();
+      var offeringsRaw = (document.getElementById("plOfferingsInp") ? document.getElementById("plOfferingsInp").value : "").trim();
+      var homePhoto = (document.getElementById("plHomePhotoInp") ? document.getElementById("plHomePhotoInp").value : "").trim();
+      var hostPhoto = (document.getElementById("plHostPhotoInp") ? document.getElementById("plHostPhotoInp").value : "").trim();
+
+      if (!name || !area) return showToast("Enter host name and neighborhood area");
+
+      var perks = perksRaw ? perksRaw.split(",").map(function(s) { return s.trim(); }).filter(Boolean) : ["Cage-Free AC Stay", "3 Walks Daily", "Live Video Updates"];
+      var offerings = offeringsRaw ? offeringsRaw.split("\n").map(function(s) { return s.trim(); }).filter(Boolean) : [
+        "100% Crate-Free Air-Conditioned Living Room",
+        "Strict Cap of Max 2 Vaccinated Pets at a Time",
+        "3 GPS-Logged Walks + 2-Hourly WhatsApp Video Updates"
+      ];
+      var defaultHome = "https://images.unsplash.com/photo-1583511655857-d19b40a7a54e?auto=format&fit=crop&w=600&q=80";
+      var defaultHost = "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=300&q=80";
+
+      var newPooler = {
+        id: "pooler_" + Date.now(),
+        name: name,
+        uspBadge: uspBadge || "Verified Pet Parent Home & Cage-Free Stay",
+        uspTagline: uspTagline || "Warm family home with round-the-clock supervision and custom meal care.",
+        area: area,
+        rating: "5.0",
+        stays: 1,
+        pricePerNight: price,
+        hostPhoto: hostPhoto || defaultHost,
+        homePhoto: homePhoto || defaultHome,
+        gallery: [homePhoto || defaultHome, "https://images.unsplash.com/photo-1548199973-03cce0bbc87b?auto=format&fit=crop&w=600&q=80"],
+        perks: perks,
+        offerings: offerings,
+        reviews: [
+          { parent: "Verified Onboarding", pet: "Pet Parent", rating: "5.0", date: "Just Added", text: "Home hygiene, vaccination protocol & host background verified by The Pet Shop." }
+        ]
+      };
+
+      state.poolers.unshift(newPooler);
+      safeStorage.setItem("tps_poolers", JSON.stringify(state.poolers));
+      syncDoc("poolers", newPooler.id, newPooler);
+      state.modal = null;
+      render();
+      showToast(name + " added to Community Poolers!");
+    };
+
+    window.deleteCommunityPooler = function(poolerId) {
+      if (state.poolers.length <= 1) return showToast("Keep at least 1 Community Pooler active");
+      state.poolers = state.poolers.filter(function(p) { return p.id !== poolerId; });
+      if (state.selectedPoolerId === poolerId) state.selectedPoolerId = state.poolers[0].id;
+      safeStorage.setItem("tps_poolers", JSON.stringify(state.poolers));
+      render();
+      showToast("Community Pooler removed");
+    };
+
+    window.addCareVendorAdmin = function() {
+      var name = (document.getElementById("cvNameInp") ? document.getElementById("cvNameInp").value : "").trim();
+      var specialty = (document.getElementById("cvSpecInp") ? document.getElementById("cvSpecInp").value : "Grooming, Boarding & Breeds").trim();
+      var phone = (document.getElementById("cvPhoneInp") ? document.getElementById("cvPhoneInp").value : "").replace(/\D/g, "");
+      var pin = (document.getElementById("cvPinInp") ? document.getElementById("cvPinInp").value : "").replace(/\D/g, "").slice(0, 4);
+      var areasRaw = (document.getElementById("cvAreasInp") ? document.getElementById("cvAreasInp").value : "").trim();
+      if (!name || pin.length !== 4) return showToast("Enter Partner Name & 4-digit Portal PIN");
+      var areas = areasRaw ? areasRaw.split(",").map(function(s) { return s.replace(/\D/g, "").slice(0, 6); }).filter(Boolean) : [state.pincode];
+      var newVendor = {
+        id: "care_v_" + Date.now(),
+        name: name,
+        specialty: specialty,
+        phone: phone || "918851546027",
+        pin: pin,
+        areas: areas
+      };
+      state.careVendors.push(newVendor);
+      syncDoc("careVendors", newVendor.id, newVendor);
+      state.modal = null;
+      render();
+      showToast(name + " added to Pet Care Vendors!");
+    };
+
+    window.addCareOnlyPincodeAdmin = function() {
+      var pincode = (document.getElementById("cpOnlyPinInp") ? document.getElementById("cpOnlyPinInp").value : "").replace(/\D/g, "").slice(0, 6);
+      var areaName = (document.getElementById("cpOnlyAreaInp") ? document.getElementById("cpOnlyAreaInp").value : "").trim();
+      var vendorId = document.getElementById("cpOnlyVendorInp") ? document.getElementById("cpOnlyVendorInp").value : "own_hub";
+      if (pincode.length !== 6 || !areaName) return showToast("Enter a 6-digit Pincode & Area Name");
+      var existing = state.pincodes.find(function(p) { return p.pincode === pincode; });
+      if (existing) {
+        existing.areaName = areaName;
+        existing.poolingVendorId = vendorId;
+        existing.careVendorId = vendorId;
+        existing.breedVendorId = vendorId;
+        existing.active = true;
+        syncDoc("pincodes", pincode, existing);
+      } else {
+        var newPc = {
+          pincode: pincode,
+          areaName: areaName,
+          qcHubId: state.hubs[0] ? state.hubs[0].id : "hub_swaroop",
+          poolingVendorId: vendorId,
+          careVendorId: vendorId,
+          breedVendorId: vendorId,
+          active: true
+        };
+        state.pincodes.push(newPc);
+        syncDoc("pincodes", pincode, newPc);
+      }
+      state.modal = null;
+      render();
+      showToast("Pincode " + pincode + " (" + areaName + ") live for Pet Care!");
+    };
+
+    // =========================================================
+    // 5. UI RENDERERS
+    // =========================================================
+    function renderPoolingTab(hub, pet) {
+      var cleared = isPetPoolingCleared(pet);
+      var pooler = state.poolers.find(function(p) { return p.id === state.selectedPoolerId; }) || state.poolers[0];
+      var rate = state.poolingType === "hub" ? 699 : pooler.pricePerNight;
+
+      return `
+        <div class="space-y-4">
+          <!-- Hero Header Card -->
+          <div class="bg-[#18221D] text-white rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <span class="px-2.5 py-1 rounded-full bg-[#1E7A3E] text-[10px] font-extrabold uppercase tracking-wider">Verified Neighborhood Boarding & Daycare</span>
+              <h2 class="font-oswald text-2xl font-bold mt-1.5">PET POOLING & SAFE STAY</h2>
+              <p class="text-xs text-white/75 mt-1">Choose between our clinical Hub Care suites or background-verified neighborhood pet parent homes in ${state.pincode}.</p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <div class="px-3.5 py-2 rounded-2xl bg-white/10 text-xs font-extrabold">
+                <div>Active Pet</div>
+                ${pet
+                  ? '<div class="text-amber-400">' + (pet.species === "Cat" ? "🐱" : "🐶") + ' ' + pet.name + ' (' + pet.breed + ')</div>'
+                  : '<button onclick="state.modal=\'add_pet\';render()" class="text-amber-400 underline">+ Add Pet ID</button>'}
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <!-- Left Column: Our Hub Care vs Community Poolers -->
+            <div class="lg:col-span-7 space-y-4">
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9]">
+                <div class="flex items-center justify-between mb-3">
+                  <div>
+                    <div class="text-[11px] font-extrabold uppercase text-[#1E7A3E]">Step 1 • Stay Mode</div>
+                    <h3 class="font-oswald text-lg font-bold">OUR HUB CARE VS. COMMUNITY POOLERS</h3>
+                  </div>
+                  <span class="px-2.5 py-1 rounded-full bg-[#E5F1E7] text-[#1E7A3E] text-xs font-extrabold">📍 ${state.pincode}</span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div onclick="openProviderDetails('hub')"
+                    class="p-4 rounded-2xl border-2 cursor-pointer transition ${state.poolingType === 'hub' ? 'bg-[#E5F1E7]/70 border-[#1E7A3E]' : 'bg-white border-[#D6E2D9]'}">
+                    <div class="flex items-center justify-between">
+                      <span class="px-2.5 py-0.5 rounded-full bg-[#1E7A3E] text-white text-[10px] font-extrabold">CLINICAL HUB</span>
+                      <span class="text-xs font-black text-[#1E7A3E]">₹699 / night</span>
+                    </div>
+                    <div class="font-extrabold text-sm mt-2">🏥 Our Hub Care Suite</div>
+                    <p class="text-xs text-[#5D6E63] mt-1">Climate-controlled private suites inside ${hub.name} with CCTV & 24/7 on-call vet supervision.</p>
+                    <div class="mt-2.5 flex flex-wrap gap-1">
+                      <span class="px-2 py-0.5 rounded-md bg-white text-[10px] font-bold">AC Suites</span>
+                      <span class="px-2 py-0.5 rounded-md bg-white text-[10px] font-bold">Vet On-Site</span>
+                      <span class="px-2 py-0.5 rounded-md bg-white text-[10px] font-bold">CCTV Updates</span>
+                    </div>
+                    <div class="mt-2.5 text-[11px] font-extrabold text-[#1E7A3E]">Tap to view offerings & reviews ›</div>
+                  </div>
+
+                  <div onclick="state.poolingType='community';render()"
+                    class="p-4 rounded-2xl border-2 cursor-pointer transition ${state.poolingType === 'community' ? 'bg-[#E5F1E7]/70 border-[#1E7A3E]' : 'bg-white border-[#D6E2D9]'}">
+                    <div class="flex items-center justify-between">
+                      <span class="px-2.5 py-0.5 rounded-full bg-[#18221D] text-white text-[10px] font-extrabold">HOME HOST</span>
+                      <span class="text-xs font-black text-[#1E7A3E]">From ₹449 / night</span>
+                    </div>
+                    <div class="font-extrabold text-sm mt-2">🏡 Community Poolers</div>
+                    <p class="text-xs text-[#5D6E63] mt-1">KYC & home-inspected pet parent hosts in your neighborhood with cage-free family play.</p>
+                    <div class="mt-2.5 flex flex-wrap gap-1">
+                      <span class="px-2 py-0.5 rounded-md bg-white text-[10px] font-bold">Cage-Free</span>
+                      <span class="px-2 py-0.5 rounded-md bg-white text-[10px] font-bold">Home Meals</span>
+                      <span class="px-2 py-0.5 rounded-md bg-white text-[10px] font-bold">3 Walks/Day</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Community Poolers Cards with Home Photos, USP & Verified Parent Reviews -->
+              <div class="space-y-3">
+                <div class="flex items-center justify-between">
+                  <div class="text-xs font-extrabold uppercase text-[#5D6E63]">Verified Neighborhood Community Poolers (${state.poolers.length})</div>
+                  ${state.poolingType !== "community" ? '<button onclick="state.poolingType=\'community\';render()" class="text-xs font-extrabold text-[#1E7A3E]">Switch to Host Homes ›</button>' : ""}
+                </div>
+                ${state.poolers.map(function(pl) {
+                  var sel = state.poolingType === "community" && state.selectedPoolerId === pl.id;
+                  return `
+                    <div onclick="openProviderDetails('${pl.id}')"
+                      class="bg-white rounded-3xl p-4 border-2 cursor-pointer transition hover:border-[#1E7A3E] ${sel ? 'border-[#1E7A3E] shadow-xs' : 'border-[#D6E2D9]'}">
+                      <div class="flex flex-col sm:flex-row gap-3.5">
+                        <div class="relative w-full sm:w-40 h-32 rounded-2xl overflow-hidden bg-[#E5F1E7] shrink-0">
+                          <img src="${pl.homePhoto}" alt="${pl.name}" class="w-full h-full object-cover" />
+                          <span class="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/70 text-white text-[10px] font-bold">Verified Home</span>
+                        </div>
+                        <div class="flex-1 min-w-0">
+                          <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2">
+                              <img src="${pl.hostPhoto}" class="w-8 h-8 rounded-full object-cover border border-[#1E7A3E]" />
+                              <div>
+                                <div class="font-extrabold text-sm">${pl.name}</div>
+                                <div class="text-[11px] text-[#5D6E63]">${pl.area}</div>
+                              </div>
+                            </div>
+                            <div class="text-right">
+                              <span class="px-2 py-0.5 rounded-full bg-[#E5F1E7] text-[#1E7A3E] text-xs font-extrabold">★ ${pl.rating} (${pl.stays})</span>
+                              <div class="text-sm font-black mt-0.5">₹${pl.pricePerNight}<span class="text-[10px] font-semibold text-[#5D6E63]">/night</span></div>
+                            </div>
+                          </div>
+                          <div class="mt-2 inline-block px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10.5px] font-extrabold">
+                            ✨ USP: ${pl.uspBadge}
+                          </div>
+                          <div class="flex flex-wrap gap-1.5 mt-2">
+                            ${pl.perks.map(function(pk) { return '<span class="px-2.5 py-0.5 rounded-lg bg-[#EDF2EC] text-[10.5px] font-bold">' + pk + '</span>'; }).join("")}
+                          </div>
+                          <div class="mt-2.5 p-2.5 rounded-xl bg-[#EDF2EC]/80 text-[11px] text-[#5D6E63] flex items-center justify-between gap-2">
+                            <span class="truncate">💬 “${pl.reviews[0].text}” — <strong>${pl.reviews[0].parent}</strong></span>
+                            <span class="text-[#1E7A3E] font-extrabold shrink-0">View All (${pl.reviews.length}) ›</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+
+            <!-- Right Column: Sticky Reservation & Vaccination Gate Card -->
+            <div class="lg:col-span-5">
+              <div class="bg-white rounded-3xl p-5 border border-[#D6E2D9] space-y-4 sticky top-24">
+                <div class="flex items-center justify-between">
+                  <div>
+                    <div class="text-[10px] font-extrabold uppercase text-[#1E7A3E]">Step 2 • Stay Summary</div>
+                    <h3 class="font-oswald text-lg font-bold">${pet ? "RESERVE STAY FOR " + pet.name.toUpperCase() : "RESERVE PET POOLING STAY"}</h3>
+                  </div>
+                  <button onclick="setCareTab('petid')" class="px-3 py-1 rounded-xl bg-[#E5F1E7] text-xs font-extrabold text-[#1E7A3E]">${pet ? "Switch Pet ›" : "+ Create Pet ID"}</button>
+                </div>
+
+                <!-- Vaccination Safety Gate -->
+                ${pet ? `
+                  <div class="p-3 rounded-2xl border ${cleared ? 'bg-[#E5F1E7]/70 border-[#1E7A3E]/30 text-[#1E7A3E]' : 'bg-amber-50 border-amber-200 text-amber-800'} text-xs font-bold flex items-center justify-between">
+                    <span>${cleared ? "✅ " + pet.name + " is Vaccination Cleared for Pooling" : "⚠️ " + pet.name + " needs Kennel Cough vaccine check"}</span>
+                    ${!cleared ? '<button onclick="setCareTab(\'petid\')" class="underline font-extrabold">Update</button>' : ""}
+                  </div>
+                ` : `
+                  <div class="p-3 rounded-2xl border bg-amber-50 border-amber-200 text-amber-900 text-xs font-bold flex items-center justify-between">
+                    <span>🪪 Create a Digital Pet ID to verify vaccinations</span>
+                    <button onclick="state.modal='add_pet';render()" class="underline font-extrabold">+ Add Pet</button>
+                  </div>
+                `}
+
+                <!-- Customer Details & Saved Address -->
+                <div class="p-3 rounded-2xl bg-[#EDF2EC] flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-xs font-extrabold truncate">${state.customerName} ${state.customerPhone ? "• " + state.customerPhone : ""}</div>
+                    <div class="text-[11px] text-[#5D6E63] truncate">📍 ${state.customerAddress}</div>
+                  </div>
+                  <button onclick="state.modal='profile';render()" class="text-xs font-extrabold text-[#1E7A3E] shrink-0">${state.savedAddresses.length ? "Edit" : "+ Add"}</button>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label class="text-[11px] font-extrabold text-[#5D6E63]">Check-in Day</label>
+                    <select onchange="state.poolingDate=this.value;render()" class="mt-1 w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none">
+                      ${["Today", "Tomorrow", "This Weekend", "Next Monday"].map(function(d) { return '<option ' + (state.poolingDate === d ? "selected" : "") + '>' + d + '</option>'; }).join("")}
+                    </select>
+                  </div>
+                  <div>
+                    <label class="text-[11px] font-extrabold text-[#5D6E63]">Duration (Nights)</label>
+                    <div class="mt-1 flex items-center justify-between px-3 py-2 rounded-xl bg-[#EDF2EC] text-xs font-extrabold">
+                      <button onclick="state.poolingNights=Math.max(1,state.poolingNights-1);render()">−</button>
+                      <span>${state.poolingNights} Night(s)</span>
+                      <button onclick="state.poolingNights=Math.min(14,state.poolingNights+1);render()">+</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="p-3 rounded-2xl bg-[#EDF2EC]/70 text-xs space-y-1">
+                  <div class="flex justify-between"><span class="text-[#5D6E63]">Selected Stay</span><strong>${state.poolingType === "hub" ? "Our Hub Care Suite" : pooler.name}</strong></div>
+                  <div class="flex justify-between"><span class="text-[#5D6E63]">Nightly Tariff</span><strong>₹${rate} × ${state.poolingNights}</strong></div>
+                </div>
+
+                <div class="pt-3 border-t border-[#D6E2D9] flex items-center justify-between">
+                  <div>
+                    <div class="text-xs text-[#5D6E63]">Total Stay Estimate</div>
+                    <div class="text-2xl font-black">₹${(rate * state.poolingNights).toLocaleString()}</div>
+                  </div>
+                  <button onclick="bookPoolingStay()" class="px-6 py-3.5 rounded-2xl bg-[#1E7A3E] text-white font-extrabold text-sm shadow-sm active:scale-95">
+                    Confirm Stay →
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderCareVetTab(pet) {
+      var activeSrv = state.services.find(function(s) { return s.id === state.selectedServiceId; }) || state.services[0];
+      return `
+        <div class="space-y-4">
+          <div class="bg-[#18221D] text-white rounded-3xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div>
+              <div class="text-[11px] font-extrabold uppercase text-amber-400">24/7 Emergency Tele-Triage & Dispatch</div>
+              <div class="font-bold text-sm mt-0.5">Instant Vet SOS with your live location${pet ? " & " + pet.name + "'s health profile" : ""}</div>
+            </div>
+            <button onclick="triggerVetSOS()" class="px-4 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shrink-0">
+              🚨 Trigger Vet SOS
+            </button>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            ${state.services.map(function(s) {
+              var sel = activeSrv && activeSrv.id === s.id;
+              return `
+                <div onclick="state.selectedServiceId='${s.id}';render()"
+                  class="bg-white rounded-3xl p-4 border-2 cursor-pointer flex flex-col justify-between transition ${sel ? 'border-[#1E7A3E]' : 'border-[#D6E2D9]'}">
+                  <div>
+                    <img src="${s.image}" alt="${s.title}" class="w-full h-36 rounded-2xl object-cover bg-[#E5F1E7]" />
+                    <div class="flex items-center justify-between mt-3">
+                      <span class="px-2 py-0.5 rounded-full bg-[#E5F1E7] text-[#1E7A3E] text-[10px] font-extrabold">${s.duration}</span>
+                      <span class="text-xs font-extrabold">★ ${s.rating}</span>
+                    </div>
+                    <h3 class="font-extrabold text-sm mt-1.5">${s.title}</h3>
+                    <ul class="mt-2 space-y-1 text-[11px] text-[#5D6E63]">
+                      ${s.includes.map(function(inc) { return '<li>• ' + inc + '</li>'; }).join("")}
+                    </ul>
+                  </div>
+                  <div class="flex items-center justify-between mt-4 pt-3 border-t border-[#D6E2D9]">
+                    <div>
+                      <span class="text-base font-black">₹${s.price}</span>
+                      <span class="text-xs text-[#5D6E63] line-through ml-1">₹${s.mrp}</span>
+                    </div>
+                    <span class="px-3 py-1 rounded-xl text-xs font-extrabold ${sel ? 'bg-[#1E7A3E] text-white' : 'bg-[#EDF2EC] text-[#18221D]'}">${sel ? "Selected" : "Select"}</span>
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+
+          ${activeSrv ? `
+            <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <select onchange="state.careDate=this.value;render()" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none">
+                  ${["Today", "Tomorrow", "Saturday", "Sunday"].map(function(d) { return '<option ' + (state.careDate === d ? "selected" : "") + '>' + d + '</option>'; }).join("")}
+                </select>
+                <select onchange="state.careSlot=this.value;render()" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none">
+                  ${["09:30 AM", "11:00 AM", "02:30 PM", "05:00 PM"].map(function(sl) { return '<option ' + (state.careSlot === sl ? "selected" : "") + '>' + sl + '</option>'; }).join("")}
+                </select>
+                <div onclick="state.modal='profile';render()" class="px-3 py-2 rounded-xl bg-[#EDF2EC] text-xs font-semibold cursor-pointer">
+                  📍 ${state.customerAddress.slice(0, 42)} <span class="text-[#1E7A3E] font-extrabold">${state.savedAddresses.length ? "Edit" : "+ Add"}</span>
+                </div>
+              </div>
+              <button onclick="bookCareService()" class="px-6 py-3 rounded-2xl bg-[#1E7A3E] text-white font-extrabold text-sm shrink-0">
+                Book ${activeSrv.title} (₹${activeSrv.price})
+              </button>
+            </div>
+          ` : ""}
+        </div>
+      `;
+    }
+
+    function renderPetIdTab(pet) {
+      if (!pet) {
+        return `
+          <div class="bg-white rounded-3xl p-8 border border-[#D6E2D9] text-center max-w-lg mx-auto space-y-3">
+            <div class="w-14 h-14 rounded-2xl bg-[#E5F1E7] text-[#1E7A3E] flex items-center justify-center text-3xl mx-auto">🪪</div>
+            <h2 class="font-oswald text-2xl font-bold">NO DIGITAL PET ID YET</h2>
+            <p class="text-xs text-[#5D6E63]">Create your pet's digital passport to track vaccinations, unlock Pet Pooling clearance, and compute daily nutrition.</p>
+            <button onclick="state.modal='add_pet';render()" class="px-6 py-3 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">+ Create My First Pet ID</button>
+          </div>
+        `;
+      }
+      var dailyKcal = Math.round(70 * Math.pow(pet.weightKg || 10, 0.75) * 1.6);
+      var dailyGrams = Math.round(dailyKcal / 3.6);
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div class="lg:col-span-6 space-y-4">
+            <div class="flex items-center gap-2 overflow-x-auto no-scrollbar">
+              ${state.pets.map(function(p) {
+                return '<button onclick="state.activePetId=\'' + p.id + '\';render()" class="px-4 py-2 rounded-2xl text-xs font-extrabold border shrink-0 ' + (p.id === pet.id ? 'bg-[#1E7A3E] text-white border-[#1E7A3E]' : 'bg-white border-[#D6E2D9]') + '">' + (p.species === "Cat" ? "🐱" : "🐶") + ' ' + p.name + '</button>';
+              }).join("")}
+              <button onclick="state.modal='add_pet';render()" class="px-3.5 py-2 rounded-2xl bg-white border border-dashed border-[#1E7A3E] text-[#1E7A3E] text-xs font-extrabold shrink-0">+ Add Pet</button>
+            </div>
+
+            <div class="bg-[#18221D] text-white rounded-3xl p-5 shadow-md">
+              <div class="flex items-center justify-between">
+                <div>
+                  <span class="px-2.5 py-0.5 rounded-full bg-[#1E7A3E] text-[10px] font-extrabold uppercase">Verified Digital Pet ID</span>
+                  <h2 class="font-oswald text-2xl font-bold mt-1.5">${pet.name}</h2>
+                  <div class="text-xs text-white/75">${pet.breed} • ${pet.age} • ${pet.weightKg} kg</div>
+                </div>
+                <div class="w-16 h-16 rounded-2xl bg-white text-[#18221D] flex flex-col items-center justify-center text-[10px] font-black">
+                  <span class="text-xl">🏁</span>
+                  <span>QR PASS</span>
+                </div>
+              </div>
+              <div class="mt-4 pt-3 border-t border-white/15 grid grid-cols-2 gap-2 text-xs">
+                <div><span class="text-white/60">Microchip:</span> <strong>${pet.microchip}</strong></div>
+                <div><span class="text-white/60">Allergies:</span> <strong>${pet.allergies}</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="lg:col-span-6 space-y-4">
+            <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9]">
+              <div class="font-extrabold text-sm mb-2.5">Immunization & Pooling Clearance</div>
+              <div class="space-y-2">
+                ${[
+                  { key: "rabies", label: "Anti-Rabies Annual Booster" },
+                  { key: "dhppi", label: "DHPPi / FVRCP Core Vaccine" },
+                  { key: "kennelCough", label: "Bordetella (Kennel Cough Clearance)" }
+                ].map(function(v) {
+                  return '<label onclick="togglePetVaccine(\'' + v.key + '\')" class="flex items-center justify-between p-3 rounded-2xl bg-[#EDF2EC] cursor-pointer"><span class="text-xs font-bold">' + v.label + '</span><span class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold ' + (pet.vaccines[v.key] ? 'bg-[#1E7A3E] text-white' : 'bg-amber-200 text-amber-900') + '">' + (pet.vaccines[v.key] ? "Verified ✓" : "Mark Done") + '</span></label>';
+                }).join("")}
+              </div>
+            </div>
+
+            <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9]">
+              <div class="font-extrabold text-sm">Smart Daily Nutrition Calculator</div>
+              <p class="text-xs text-[#5D6E63] mt-0.5">Calculated for ${pet.name}'s ${pet.weightKg} kg body weight:</p>
+              <div class="grid grid-cols-2 gap-3 mt-3">
+                <div class="p-3 rounded-2xl bg-[#E5F1E7]">
+                  <div class="text-[11px] font-bold text-[#5D6E63]">Daily Energy</div>
+                  <div class="text-lg font-black text-[#1E7A3E]">${dailyKcal} kcal</div>
+                </div>
+                <div class="p-3 rounded-2xl bg-[#E5F1E7]">
+                  <div class="text-[11px] font-bold text-[#5D6E63]">Dry Kibble Portion</div>
+                  <div class="text-lg font-black text-[#1E7A3E]">~${dailyGrams} g / day</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderBreedsTab(hub) {
+      var breeds = state.products.filter(function(p) { return p.isPet; });
+      return `
+        <div class="space-y-4">
+          <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] flex items-center justify-between">
+            <div>
+              <div class="text-[11px] font-extrabold uppercase text-[#1E7A3E]">Ethical KCI & Vet Certified Companions</div>
+              <h2 class="font-oswald text-xl font-bold">AVAILABLE COMPANION BREEDS</h2>
+            </div>
+            <span class="px-3 py-1 rounded-full bg-[#E5F1E7] text-[#1E7A3E] text-xs font-extrabold">📍 ${state.pincode}</span>
+          </div>
+
+          ${!hub.allowPetSale ? `
+            <div class="bg-white rounded-3xl p-6 text-center border border-[#D6E2D9]">
+              <div class="text-2xl mb-1">🐾</div>
+              <div class="font-extrabold text-sm">Live companion adoption/sales are currently paused in ${hub.name}</div>
+              <button onclick="state.modal='pincode';render()" class="mt-3 px-4 py-2 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">Switch Pincode</button>
+            </div>
+          ` : `
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+              ${breeds.map(function(b) {
+                return `
+                  <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] flex flex-col justify-between">
+                    <div>
+                      <img src="${b.image}" alt="${b.name}" class="w-full h-44 rounded-2xl object-cover bg-[#E5F1E7]" />
+                      <div class="flex items-center justify-between mt-3">
+                        <span class="px-2.5 py-0.5 rounded-full bg-[#E5F1E7] text-[#1E7A3E] text-[10px] font-extrabold">${b.size}</span>
+                        <span class="text-xs font-extrabold">★ ${b.rating}</span>
+                      </div>
+                      <h3 class="font-extrabold text-base mt-1.5">${b.name}</h3>
+                      <p class="text-xs text-[#5D6E63] mt-1">${b.desc}</p>
+                    </div>
+                    <div class="flex items-center justify-between mt-4 pt-3 border-t border-[#D6E2D9]">
+                      <div>
+                        <div class="text-lg font-black">₹${b.price.toLocaleString()}</div>
+                        <div class="text-[10px] text-[#5D6E63] line-through">₹${b.mrp.toLocaleString()}</div>
+                      </div>
+                      <button onclick="inquireBreed('${b.id}')" class="px-4 py-2.5 rounded-2xl bg-[#18221D] text-white text-xs font-extrabold">
+                        Inquire & Book Visit
+                      </button>
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderExpressStore(hub) {
+      var totals = getCartTotals();
+      var hubSupplies = state.products.filter(function(p) { return !p.isPet && p.hubId === hub.id; });
+      var q = state.searchQuery.trim().toLowerCase();
+      var filtered = hubSupplies.filter(function(p) {
+        var matchCat = state.selectedCategory === "All" || p.category === state.selectedCategory;
+        var matchQ = !q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q);
+        return matchCat && matchQ;
+      });
+
+      if (state.expressTab === "categories") {
+        var catMeta = {
+          "Dog Food": { group: "Dogs", tagline: "Puppy, Adult & Grain-Free Kibble", accent: "from-emerald-50 to-green-100/70" },
+          "Dog Treats": { group: "Dogs", tagline: "Yak Chews, Dental Sticks & Jerky", accent: "from-lime-50 to-emerald-100/70" },
+          "Dog Toys": { group: "Dogs", tagline: "Chew Ropes, Squeakers & Fetch Balls", accent: "from-teal-50 to-cyan-100/70" },
+          "Cat Food": { group: "Cats", tagline: "Dry Kibbles, Ocean Gravy & Kitten Care", accent: "from-amber-50 to-orange-100/70" },
+          "Cat Treats": { group: "Cats", tagline: "Creamy Licks, Tuna Bites & Catnip", accent: "from-orange-50 to-amber-100/70" },
+          "Cat Toys": { group: "Cats", tagline: "Feather Wands, Lasers & Scratchers", accent: "from-pink-50 to-rose-100/70" },
+          "Grooming & Hygiene": { group: "Wellness", tagline: "Anti-Tick Shampoos, Wipes & Brushes", accent: "from-sky-50 to-blue-100/70" },
+          "Health & Supplements": { group: "Wellness", tagline: "Salmon Oil, Multivitamins & Dewormers", accent: "from-rose-50 to-pink-100/70" },
+          "Beds & Bowls": { group: "Gear", tagline: "Orthopedic Beds & Anti-Skid Steel Bowls", accent: "from-stone-100 to-amber-50" },
+          "Leashes & Collars": { group: "Gear", tagline: "No-Pull Harnesses & Reflective Leashes", accent: "from-indigo-50 to-slate-100/70" },
+          "Birds": { group: "Small Pets", tagline: "Millet Seeds, Cuttlebone & Cage Perches", accent: "from-yellow-50 to-lime-100/70" },
+          "Fish & Aquatics": { group: "Small Pets", tagline: "Spirulina Pellets, Filters & Water Care", accent: "from-cyan-50 to-sky-100/70" },
+          "Rabbits & Hamsters": { group: "Small Pets", tagline: "Timothy Hay, Bedding & Chew Blocks", accent: "from-amber-50 to-yellow-100/70" }
+        };
+        var activeGroup = state.catGroupFilter || "All";
+        var allCats = EXPRESS_CATEGORIES.filter(function(c) { return c.name !== "All"; });
+        var visibleCats = allCats.filter(function(c) {
+          if (activeGroup === "All") return true;
+          var meta = catMeta[c.name] || { group: "Dogs" };
+          return meta.group === activeGroup;
+        });
+
+        return `
+          <div class="space-y-4">
+            <!-- Hero Header & Aisle Filter Pills -->
+            <div class="bg-white rounded-3xl p-4 sm:p-5 border border-[#D6E2D9] space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span class="px-2.5 py-0.5 rounded-full bg-[#E5F1E7] text-[#1E7A3E] text-[10.5px] font-extrabold uppercase">⚡ ${hub.name} • ${hub.eta} Delivery</span>
+                  <h2 class="font-oswald text-xl sm:text-2xl font-bold mt-1">SHOP BY PET AISLE & CATEGORY</h2>
+                </div>
+                <button onclick="state.selectedCategory='All';state.expressTab='shop';render()"
+                  class="px-3.5 py-2 rounded-2xl bg-[#18221D] text-white text-xs font-extrabold">
+                  View All ${hubSupplies.length} Items →
+                </button>
+              </div>
+
+              <div class="flex gap-1.5 overflow-x-auto no-scrollbar pt-1">
+                ${["All", "Dogs", "Cats", "Wellness", "Gear", "Small Pets"].map(function(grp) {
+                  var active = activeGroup === grp;
+                  return '<button onclick="state.catGroupFilter=\'' + grp + '\';render()" class="px-3.5 py-1.5 rounded-full text-xs font-extrabold shrink-0 border transition ' + (active ? 'bg-[#1E7A3E] text-white border-[#1E7A3E]' : 'bg-[#EDF2EC] border-transparent text-[#5D6E63] hover:text-[#18221D]') + '">' + grp + '</button>';
+                }).join("")}
+              </div>
+            </div>
+
+            <!-- Rich Visual Category Grid -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              ${visibleCats.map(function(c) {
+                var meta = catMeta[c.name] || { group: "Essentials", tagline: "Curated hub supplies", accent: "from-emerald-50 to-green-100/70" };
+                var matchingItems = hubSupplies.filter(function(p) { return p.category === c.name; });
+                var thumbImg = matchingItems[0] ? matchingItems[0].image : "";
+                return `
+                  <div onclick="state.selectedCategory='${c.name}';state.expressTab='shop';render()"
+                    class="group bg-white rounded-3xl p-4 border border-[#D6E2D9] hover:border-[#1E7A3E] cursor-pointer transition flex items-center justify-between gap-3.5 shadow-2xs">
+                    <div class="min-w-0 flex-1 space-y-1.5">
+                      <div class="flex items-center gap-1.5">
+                        <span class="px-2 py-0.5 rounded-md bg-[#EDF2EC] text-[10px] font-extrabold text-[#5D6E63] uppercase">${meta.group}</span>
+                        <span class="text-[10.5px] font-extrabold text-[#1E7A3E]">${matchingItems.length} in stock</span>
+                      </div>
+                      <div class="font-extrabold text-base text-[#18221D] group-hover:text-[#1E7A3E] transition">${c.emoji} ${c.name}</div>
+                      <p class="text-xs text-[#5D6E63] line-clamp-2">${meta.tagline}</p>
+                      <div class="pt-1 inline-flex items-center gap-1 text-xs font-extrabold text-[#1E7A3E]">
+                        <span>Explore Aisle</span>
+                        <span>→</span>
+                      </div>
+                    </div>
+                    <div class="w-20 h-20 rounded-2xl bg-gradient-to-br ${meta.accent} border border-[#D6E2D9] overflow-hidden shrink-0 flex items-center justify-center">
+                      ${thumbImg
+                        ? '<img src="' + thumbImg + '" alt="' + c.name + '" class="w-full h-full object-cover group-hover:scale-105 transition" />'
+                        : '<span class="text-3xl">' + c.emoji + '</span>'}
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="space-y-4">
+          <div class="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
+            <input type="text" value="${state.searchQuery}" oninput="state.searchQuery=this.value;render()"
+              placeholder="Search food, treats, toys in ${hub.name}..."
+              class="flex-1 px-4 py-2.5 rounded-2xl bg-white border border-[#D6E2D9] text-xs font-semibold outline-none" />
+            <div class="flex gap-1.5 overflow-x-auto no-scrollbar">
+              ${EXPRESS_CATEGORIES.map(function(c) {
+                return '<button onclick="state.selectedCategory=\'' + c.name + '\';render()" class="px-3 py-2 rounded-xl text-xs font-extrabold shrink-0 border ' + (state.selectedCategory === c.name ? 'bg-[#1E7A3E] text-white border-[#1E7A3E]' : 'bg-white border-[#D6E2D9]') + '">' + c.emoji + ' ' + c.name + '</button>';
+              }).join("")}
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3.5">
+            ${filtered.map(function(p) { return renderExpressCard(p); }).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderExpressCard(p) {
+      var qty = state.cart[p.id] ? state.cart[p.id].qty : 0;
+      var wished = state.wishlist.includes(p.id);
+      return `
+        <div class="bg-white rounded-3xl p-3 border border-[#D6E2D9] flex flex-col justify-between">
+          <div>
+            <div class="relative aspect-square rounded-2xl bg-[#E5F1E7] overflow-hidden">
+              <img src="${p.image}" alt="${p.name}" class="w-full h-full object-cover" />
+              <button onclick="toggleWishlistItem('${p.id}')" class="absolute top-2 left-2 w-7 h-7 rounded-full bg-white/95 flex items-center justify-center text-xs shadow-xs">
+                ${wished ? "❤️" : "🤍"}
+              </button>
+              <span class="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-white/95 text-[10px] font-bold">${p.size}</span>
+            </div>
+            <div class="mt-2.5 font-extrabold text-xs line-clamp-2">${p.name}</div>
+            <div class="text-[11px] text-[#5D6E63] mt-0.5">★ ${p.rating} • ${p.category}</div>
+          </div>
+
+          <div class="flex items-center justify-between mt-3 pt-2 border-t border-[#EDF2EC]">
+            <div>
+              <span class="font-black text-sm">₹${p.price}</span>
+              <span class="text-[10px] text-[#5D6E63] line-through ml-1">₹${p.mrp}</span>
+            </div>
+            ${qty === 0 ? `
+              <button onclick="updateCartQty('${p.id}',1)" class="px-3 py-1.5 rounded-xl bg-[#E5F1E7] text-[#1E7A3E] text-xs font-extrabold">+ Add</button>
+            ` : `
+              <div class="inline-flex items-center gap-2 bg-[#1E7A3E] text-white px-2.5 py-1 rounded-xl text-xs font-black">
+                <button onclick="updateCartQty('${p.id}',-1)">−</button>
+                <span>${qty}</span>
+                <button onclick="updateCartQty('${p.id}',1)">+</button>
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderGovernancePortal() {
+      var isAdmin = state.staffRole === "admin";
+      var isQcVendor = state.staffRole === "qc_vendor";
+      var isCareVendor = state.staffRole === "care_vendor";
+
+      var myHub = isQcVendor ? state.hubs.find(function(h) { return h.id === state.staffEntityId; }) : null;
+      var myCareV = isCareVendor ? state.careVendors.find(function(v) { return v.id === state.staffEntityId; }) : null;
+
+      var scopedOrders = isAdmin
+        ? state.orders
+        : isQcVendor
+          ? state.orders.filter(function(o) { return o.hubId === state.staffEntityId; })
+          : [];
+
+      var scopedBookings = isAdmin
+        ? state.bookings
+        : isCareVendor
+          ? state.bookings.filter(function(b) { return b.assignedVendorId === state.staffEntityId; })
+          : [];
+
+      var qcCatalog = isAdmin
+        ? state.products.filter(function(p) { return !p.isPet; })
+        : isQcVendor
+          ? state.products.filter(function(p) { return !p.isPet && p.hubId === state.staffEntityId; })
+          : [];
+
+      var liveBreeds = state.products.filter(function(p) { return p.isPet; });
+
+      // Ensure every Quick Commerce Hub's pincode is automatically synced into Pet Care Pincode Routing
+      var syncedPincodes = state.pincodes.slice();
+      state.hubs.forEach(function(h) {
+        if (!syncedPincodes.find(function(p) { return p.pincode === h.pincode; })) {
+          syncedPincodes.push({
+            pincode: h.pincode,
+            areaName: h.area,
+            qcHubId: h.id,
+            poolingVendorId: "own_hub",
+            careVendorId: "own_hub",
+            breedVendorId: "own_hub",
+            active: h.active
+          });
+        }
+      });
+
+      return `
+        <div class="min-h-screen bg-[#EDF2EC] flex flex-col">
+          <header class="bg-[#18221D] text-white px-4 py-3.5 sticky top-0 z-30">
+            <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div class="text-[10px] font-extrabold uppercase tracking-wider text-amber-400">
+                  ${isAdmin ? "Super Admin Command Center" : isQcVendor ? "Quick Commerce Hub • " + (myHub ? myHub.name : "") : "Pet Care Partner • " + (myCareV ? myCareV.name : "")}
+                </div>
+                <div class="font-oswald text-xl font-bold">GOVERNANCE & FULL CATALOG CONTROL</div>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="px-3 py-1 rounded-full bg-white/10 text-[11px] font-bold">
+                  ${state.firestoreConnected ? "🟢 Firestore Live • the-pet-care" : "🟡 Cloud Sync Ready • the-pet-care"}
+                </span>
+                <button onclick="state.staffRole=null;render()" class="px-4 py-2 rounded-xl bg-rose-600 text-xs font-extrabold">Exit Portal</button>
+              </div>
+            </div>
+          </header>
+
+          <main class="max-w-6xl w-full mx-auto p-4 space-y-4 flex-1">
+            ${isAdmin ? `
+              <!-- Primary Vertical Switcher -->
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex gap-2">
+                  <button onclick="state.adminVertical='care';render()"
+                    class="px-4 py-2 rounded-2xl text-xs font-extrabold ${state.adminVertical === 'care' ? 'bg-[#1E7A3E] text-white' : 'bg-white border border-[#D6E2D9]'}">
+                    🐾 Pet Care Ops (Bookings, Routing, Services, Poolers, Breeds)
+                  </button>
+                  <button onclick="state.adminVertical='qc';render()"
+                    class="px-4 py-2 rounded-2xl text-xs font-extrabold ${state.adminVertical === 'qc' ? 'bg-[#1E7A3E] text-white' : 'bg-white border border-[#D6E2D9]'}">
+                    ⚡ Quick Commerce Ops (Orders, Hubs, Products, Coupons)
+                  </button>
+                </div>
+              </div>
+
+              <!-- Sub-Tabs for 100% Granular Control -->
+              ${state.adminVertical === "care" ? `
+                <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                  ${[
+                    { id: "bookings", label: "📅 Bookings (" + scopedBookings.length + ")" },
+                    { id: "routing", label: "🗺️ Pincode Routing" },
+                    { id: "services", label: "🩺 Care & Vet Services (" + state.services.length + ")" },
+                    { id: "poolers", label: "🏡 Community Poolers (" + state.poolers.length + ")" },
+                    { id: "breeds", label: "🐕 Live Pets / Breeds (" + liveBreeds.length + ")" }
+                  ].map(function(t) {
+                    return '<button onclick="state.adminCareSubTab=\'' + t.id + '\';render()" class="px-3.5 py-2 rounded-xl text-xs font-extrabold shrink-0 ' + (state.adminCareSubTab === t.id ? 'bg-[#18221D] text-white' : 'bg-white border border-[#D6E2D9] text-[#18221D]') + '">' + t.label + '</button>';
+                  }).join("")}
+                </div>
+              ` : `
+                <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                  ${[
+                    { id: "orders", label: "📦 Express Orders (" + scopedOrders.length + ")" },
+                    { id: "hubs", label: "🏪 Hubs & Pincodes (" + state.hubs.length + ")" },
+                    { id: "products", label: "🛍️ Products Catalog (" + qcCatalog.length + ")" },
+                    { id: "coupons", label: "🏷️ Promo Coupons (" + state.coupons.length + ")" }
+                  ].map(function(t) {
+                    return '<button onclick="state.adminQcSubTab=\'' + t.id + '\';render()" class="px-3.5 py-2 rounded-xl text-xs font-extrabold shrink-0 ' + (state.adminQcSubTab === t.id ? 'bg-[#18221D] text-white' : 'bg-white border border-[#D6E2D9] text-[#18221D]') + '">' + t.label + '</button>';
+                  }).join("")}
+                </div>
+              `}
+            ` : isQcVendor ? `
+              <div class="flex justify-between items-center bg-white p-3.5 rounded-2xl border border-[#D6E2D9]">
+                <div class="text-xs font-extrabold text-[#5D6E63]">Area Isolation Active: Pincode ${myHub ? myHub.pincode : ""} • ${qcCatalog.length} Hub Products</div>
+                <button onclick="state.editingItemId=null;state.modal='add_product';render()" class="px-4 py-2 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">+ Add Hub Product</button>
+              </div>
+            ` : ""}
+
+            <!-- CARE SUB-TAB: PINCODE ROUTING -->
+            ${isAdmin && state.adminVertical === "care" && state.adminCareSubTab === "routing" ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div class="font-extrabold text-sm">🗺️ 3-Vertical Pet Care Vendor Routing & Partner Directory</div>
+                    <div class="text-[11px] text-[#5D6E63]">Quick Commerce hub areas auto-appear below so you can assign any Pet Care Vendor to them</div>
+                  </div>
+                  <div class="flex gap-2">
+                    <button onclick="state.modal='add_care_pincode';render()" class="px-3.5 py-2 rounded-xl bg-[#18221D] text-white text-xs font-extrabold">+ Add Care Pincode</button>
+                    <button onclick="state.modal='add_care_vendor';render()" class="px-3.5 py-2 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">+ Add Pet Care Vendor</button>
+                  </div>
+                </div>
+
+                <!-- Registered Pet Care Vendors Strip (with Portal PIN for Super Admin) -->
+                <div class="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                  ${state.careVendors.map(function(v) {
+                    return '<div class="px-3.5 py-2 rounded-2xl bg-[#E5F1E7] border border-[#1E7A3E]/25 text-xs shrink-0"><div class="flex items-center justify-between gap-2"><span class="font-black text-[#1E7A3E]">🤝 ' + v.name + '</span><span class="px-2 py-0.5 rounded-md bg-white text-[#18221D] text-[10px] font-black">Portal PIN: ' + v.pin + '</span></div><div class="text-[10.5px] text-[#5D6E63] mt-0.5">' + v.specialty + ' • Zones: ' + (v.areas || []).join(", ") + '</div></div>';
+                  }).join("")}
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  ${syncedPincodes.map(function(pc) {
+                    var linkedHub = state.hubs.find(function(h) { return h.pincode === pc.pincode || h.id === pc.qcHubId; });
+                    var vendorOpts = [{ id: "own_hub", name: linkedHub ? "Our Hub (" + linkedHub.name + ")" : "Our Own Hub" }].concat(state.careVendors);
+                    return `
+                      <div class="p-3.5 rounded-2xl bg-[#EDF2EC] space-y-2 text-xs">
+                        <div class="flex items-center justify-between gap-1">
+                          <div class="font-black text-sm">${pc.pincode} • ${pc.areaName}</div>
+                          ${linkedHub ? '<span class="px-2 py-0.5 rounded-full bg-[#1E7A3E]/15 text-[#1E7A3E] text-[10px] font-extrabold">⚡ QC Hub</span>' : '<span class="px-2 py-0.5 rounded-full bg-white text-[#5D6E63] text-[10px] font-extrabold">Care Only</span>'}
+                        </div>
+                        <div>
+                          <label class="text-[10px] font-bold text-[#5D6E63]">Quick-Assign Same Vendor for All 3</label>
+                          <select onchange="updatePincodeRouting('${pc.pincode}','all_three',this.value)" class="mt-0.5 w-full px-2.5 py-1.5 rounded-xl bg-white font-bold outline-none">
+                            <option value="">-- Choose single vendor --</option>
+                            ${vendorOpts.map(function(v) { return '<option value="' + v.id + '">' + v.name + '</option>'; }).join("")}
+                          </select>
+                        </div>
+                        <div>
+                          <label class="text-[10px] font-bold text-[#5D6E63]">1. Pet Pooling Vendor</label>
+                          <select onchange="updatePincodeRouting('${pc.pincode}','poolingVendorId',this.value)" class="mt-0.5 w-full px-2.5 py-1.5 rounded-xl bg-white font-bold outline-none">
+                            ${vendorOpts.map(function(v) { return '<option value="' + v.id + '" ' + (pc.poolingVendorId === v.id ? "selected" : "") + '>' + v.name + '</option>'; }).join("")}
+                          </select>
+                        </div>
+                        <div>
+                          <label class="text-[10px] font-bold text-[#5D6E63]">2. Pet Care & Grooming Vendor</label>
+                          <select onchange="updatePincodeRouting('${pc.pincode}','careVendorId',this.value)" class="mt-0.5 w-full px-2.5 py-1.5 rounded-xl bg-white font-bold outline-none">
+                            ${vendorOpts.map(function(v) { return '<option value="' + v.id + '" ' + (pc.careVendorId === v.id ? "selected" : "") + '>' + v.name + '</option>'; }).join("")}
+                          </select>
+                        </div>
+                        <div>
+                          <label class="text-[10px] font-bold text-[#5D6E63]">3. Live Pet Sale Vendor</label>
+                          <select onchange="updatePincodeRouting('${pc.pincode}','breedVendorId',this.value)" class="mt-0.5 w-full px-2.5 py-1.5 rounded-xl bg-white font-bold outline-none">
+                            ${vendorOpts.map(function(v) { return '<option value="' + v.id + '" ' + (pc.breedVendorId === v.id ? "selected" : "") + '>' + v.name + '</option>'; }).join("")}
+                          </select>
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </div>
+            ` : ""}
+
+            <!-- PET CARE VENDOR DEDICATED PORTAL HEADER & EMPTY STATE -->
+            ${isCareVendor ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div class="text-[11px] font-extrabold uppercase text-[#1E7A3E]">Dedicated Pet Care Partner Workspace</div>
+                  <div class="font-extrabold text-sm mt-0.5">${myCareV ? myCareV.name : ""} • ${myCareV ? myCareV.specialty : ""}</div>
+                  <div class="text-xs text-[#5D6E63] mt-0.5">
+                    Assigned Zones: <strong>${state.pincodes.filter(function(p) { return p.poolingVendorId === state.staffEntityId || p.careVendorId === state.staffEntityId || p.breedVendorId === state.staffEntityId; }).map(function(p) { return p.pincode + " (" + p.areaName + ")"; }).join(", ") || (myCareV && myCareV.areas ? myCareV.areas.join(", ") : "None yet")}</strong>
+                  </div>
+                </div>
+                <span class="px-3 py-1.5 rounded-xl bg-[#E5F1E7] text-[#1E7A3E] text-xs font-extrabold">Isolated Care Queue • ${scopedBookings.length} Active</span>
+              </div>
+              ${!scopedBookings.length ? `
+                <div class="bg-white rounded-3xl p-8 text-center border border-[#D6E2D9]">
+                  <div class="text-2xl mb-1">🐾</div>
+                  <div class="font-extrabold text-sm">No active Pet Care, Pooling, or Breed bookings assigned yet</div>
+                  <div class="text-xs text-[#5D6E63] mt-1">Bookings placed by customers in your assigned pincodes will appear here in real time.</div>
+                </div>
+              ` : ""}
+            ` : ""}
+
+            <!-- CARE SUB-TAB: CARE & VET SERVICES MANAGER -->
+            ${isAdmin && state.adminVertical === "care" && state.adminCareSubTab === "services" ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
+                <div class="flex items-center justify-between">
+                  <div>
+                    <div class="font-extrabold text-sm">🩺 Care, Grooming & Vet Services Manager</div>
+                    <div class="text-[11px] text-[#5D6E63]">Add, edit pricing/duration, or remove doorstep services</div>
+                  </div>
+                  <button onclick="state.editingItemId=null;state.modal='manage_service';render()" class="px-4 py-2 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">+ Add Service</button>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  ${state.services.map(function(s) {
+                    return `
+                      <div class="p-3.5 rounded-2xl bg-[#EDF2EC] flex items-center justify-between gap-3 text-xs">
+                        <div class="flex items-center gap-3 min-w-0">
+                          <img src="${s.image}" class="w-12 h-12 rounded-xl object-cover shrink-0 bg-white" />
+                          <div class="min-w-0">
+                            <div class="font-black truncate">${s.title}</div>
+                            <div class="text-[#5D6E63]">${s.duration} • ₹${s.price} (MRP ₹${s.mrp})</div>
+                          </div>
+                        </div>
+                        <div class="flex gap-1.5 shrink-0">
+                          <button onclick="state.editingItemId='${s.id}';state.modal='manage_service';render()" class="px-2.5 py-1.5 rounded-xl bg-white text-[#1E7A3E] font-extrabold">Edit</button>
+                          <button onclick="deleteCareServiceAdmin('${s.id}')" class="px-2.5 py-1.5 rounded-xl bg-white text-rose-600 font-extrabold">Del</button>
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </div>
+            ` : ""}
+
+            <!-- CARE SUB-TAB: COMMUNITY POOLERS DIRECTORY -->
+            ${isAdmin && state.adminVertical === "care" && state.adminCareSubTab === "poolers" ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
+                <div class="flex items-center justify-between">
+                  <div>
+                    <div class="font-extrabold text-sm">🏡 Community Poolers Directory (${state.poolers.length} Verified Hosts)</div>
+                    <div class="text-[11px] text-[#5D6E63]">Manage neighborhood home-boarding hosts, nightly tariffs & unique USPs</div>
+                  </div>
+                  <button onclick="state.modal='add_pooler';render()" class="px-4 py-2 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">+ Add Community Pooler</button>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  ${state.poolers.map(function(pl) {
+                    return `
+                      <div class="p-3.5 rounded-2xl bg-[#EDF2EC] flex items-center justify-between gap-3 text-xs">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                          <img src="${pl.hostPhoto}" class="w-10 h-10 rounded-xl object-cover shrink-0 bg-white" />
+                          <div class="min-w-0">
+                            <div class="font-black truncate">${pl.name} • ₹${pl.pricePerNight}/night</div>
+                            <div class="text-[#5D6E63] truncate">${pl.area}</div>
+                            <div class="text-[10.5px] font-bold text-[#1E7A3E] truncate">✨ ${pl.uspBadge}</div>
+                          </div>
+                        </div>
+                        <button onclick="deleteCommunityPooler('${pl.id}')" class="px-2.5 py-1.5 rounded-xl bg-white text-rose-600 font-extrabold shrink-0">Remove</button>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </div>
+            ` : ""}
+
+            <!-- CARE SUB-TAB: LIVE PETS / BREEDS MANAGER -->
+            ${isAdmin && state.adminVertical === "care" && state.adminCareSubTab === "breeds" ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
+                <div class="flex items-center justify-between">
+                  <div>
+                    <div class="font-extrabold text-sm">🐕 Live Pets & Companion Breeds Manager (${liveBreeds.length})</div>
+                    <div class="text-[11px] text-[#5D6E63]">Add, edit, or remove KCI & vet-verified companion puppies/kittens</div>
+                  </div>
+                  <button onclick="state.editingItemId=null;state.modal='add_breed';render()" class="px-4 py-2 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">+ Add Live Pet / Breed</button>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  ${liveBreeds.map(function(b) {
+                    return `
+                      <div class="p-3.5 rounded-2xl bg-[#EDF2EC] flex items-center justify-between gap-3 text-xs">
+                        <div class="flex items-center gap-3 min-w-0">
+                          <img src="${b.image}" class="w-12 h-12 rounded-xl object-cover shrink-0 bg-white" />
+                          <div class="min-w-0">
+                            <div class="font-black truncate">${b.name}</div>
+                            <div class="text-[#5D6E63]">${b.size} • ₹${b.price.toLocaleString()}</div>
+                          </div>
+                        </div>
+                        <div class="flex gap-1.5 shrink-0">
+                          <button onclick="state.editingItemId='${b.id}';state.modal='add_breed';render()" class="px-2.5 py-1.5 rounded-xl bg-white text-[#1E7A3E] font-extrabold">Edit</button>
+                          <button onclick="deleteCatalogItem('${b.id}')" class="px-2.5 py-1.5 rounded-xl bg-white text-rose-600 font-extrabold">Del</button>
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </div>
+            ` : ""}
+
+            <!-- QC SUB-TAB: HUBS & PINCODES MANAGER -->
+            ${isAdmin && state.adminVertical === "qc" && state.adminQcSubTab === "hubs" ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
+                <div class="flex items-center justify-between">
+                  <div>
+                    <div class="font-extrabold text-sm">🏪 Micro-Hubs & Serviceable Pincodes (${state.hubs.length})</div>
+                    <div class="text-[11px] text-[#5D6E63]">Launch new dark-store hubs, toggle hub availability, or gate live pet sales</div>
+                  </div>
+                  <button onclick="state.modal='add_hub';render()" class="px-4 py-2 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">+ Add Hub & Pincode</button>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  ${state.hubs.map(function(h) {
+                    return `
+                      <div class="p-3.5 rounded-2xl bg-[#EDF2EC] space-y-2 text-xs">
+                        <div class="flex items-center justify-between">
+                          <span class="font-black text-sm">${h.name}</span>
+                          <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${h.active ? 'bg-[#E5F1E7] text-[#1E7A3E]' : 'bg-rose-100 text-rose-700'}">${h.active ? "Active" : "Offline"}</span>
+                        </div>
+                        <div class="text-[#5D6E63]">📍 ${h.pincode} • ${h.area} • ETA ${h.eta}</div>
+                        <div class="text-[11px] text-[#5D6E63] truncate">${h.address}</div>
+                        <div class="flex flex-wrap gap-1.5 pt-1">
+                          <button onclick="toggleHubFlag('${h.id}','active')" class="px-2.5 py-1.5 rounded-xl bg-white font-extrabold">${h.active ? "Pause Hub" : "Activate Hub"}</button>
+                          <button onclick="toggleHubFlag('${h.id}','allowPetSale')" class="px-2.5 py-1.5 rounded-xl font-extrabold ${h.allowPetSale ? 'bg-[#E5F1E7] text-[#1E7A3E]' : 'bg-amber-100 text-amber-800'}">Pet Sales: ${h.allowPetSale ? "ON" : "OFF"}</button>
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </div>
+            ` : ""}
+
+            <!-- QC SUB-TAB (OR QC VENDOR): PRODUCTS CATALOG MANAGER -->
+            ${((isAdmin && state.adminVertical === "qc" && state.adminQcSubTab === "products") || isQcVendor) ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
+                <div class="flex items-center justify-between">
+                  <div>
+                    <div class="font-extrabold text-sm">🛍️ Quick Commerce Products Catalog (${qcCatalog.length})</div>
+                    <div class="text-[11px] text-[#5D6E63]">Add, edit prices/sizes, or delete Express Store supplies</div>
+                  </div>
+                  <button onclick="state.editingItemId=null;state.modal='add_product';render()" class="px-4 py-2 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">+ Add Product</button>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  ${qcCatalog.map(function(p) {
+                    var hObj = state.hubs.find(function(h) { return h.id === p.hubId; });
+                    return `
+                      <div class="p-3 rounded-2xl bg-[#EDF2EC] flex items-center justify-between gap-2.5 text-xs">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                          <img src="${p.image}" class="w-11 h-11 rounded-xl object-cover shrink-0 bg-white" />
+                          <div class="min-w-0">
+                            <div class="font-black truncate">${p.name}</div>
+                            <div class="text-[#5D6E63]">₹${p.price} • ${p.size} • ${hObj ? hObj.name : p.hubId}</div>
+                          </div>
+                        </div>
+                        <div class="flex gap-1.5 shrink-0">
+                          <button onclick="state.editingItemId='${p.id}';state.modal='add_product';render()" class="px-2.5 py-1.5 rounded-xl bg-white text-[#1E7A3E] font-extrabold">Edit</button>
+                          <button onclick="deleteCatalogItem('${p.id}')" class="px-2.5 py-1.5 rounded-xl bg-white text-rose-600 font-extrabold">Del</button>
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </div>
+            ` : ""}
+
+            <!-- QC SUB-TAB: COUPONS MANAGER -->
+            ${isAdmin && state.adminVertical === "qc" && state.adminQcSubTab === "coupons" ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
+                <div class="font-extrabold text-sm">🏷️ Promo Coupons & Discounts</div>
+                <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <input id="cpCodeInp" placeholder="Coupon Code (e.g. FIRST150)" class="px-3 py-2 rounded-xl bg-[#EDF2EC] text-xs font-extrabold uppercase outline-none" />
+                  <input id="cpDiscInp" type="number" placeholder="Discount ₹" class="px-3 py-2 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                  <input id="cpMinInp" type="number" placeholder="Min Order ₹" class="px-3 py-2 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                  <button onclick="createCouponAdmin()" class="py-2 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">+ Create Coupon</button>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  ${state.coupons.map(function(c) {
+                    return `
+                      <div class="p-3 rounded-2xl bg-[#EDF2EC] flex items-center justify-between text-xs">
+                        <div>
+                          <div class="font-black">${c.code} • ₹${c.discount} OFF</div>
+                          <div class="text-[#5D6E63]">Min Cart: ₹${c.minOrder}</div>
+                        </div>
+                        <div class="flex gap-1.5">
+                          <button onclick="toggleCouponAdmin('${c.code}')" class="px-2.5 py-1.5 rounded-xl font-extrabold ${c.active ? 'bg-[#E5F1E7] text-[#1E7A3E]' : 'bg-amber-100 text-amber-800'}">${c.active ? "Active" : "Paused"}</button>
+                          <button onclick="deleteCouponAdmin('${c.code}')" class="px-2.5 py-1.5 rounded-xl bg-white text-rose-600 font-extrabold">Del</button>
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </div>
+            ` : ""}
+
+            <!-- Bookings Queue -->
+            ${((!isAdmin && scopedBookings.length) || (isAdmin && state.adminVertical === "care" && state.adminCareSubTab === "bookings")) ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
+                <div class="font-extrabold text-sm">🐾 Pet Care, Pooling & Breed Bookings (${scopedBookings.length})</div>
+                ${scopedBookings.map(function(b) {
+                  return `
+                    <div class="p-3.5 rounded-2xl bg-[#EDF2EC] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <div>
+                        <div class="font-black">${b.id} • ${b.title} (Pet: ${b.petName})</div>
+                        <div class="text-[#5D6E63]">Parent: ${b.customerName} (${b.customerPhone}) • Pincode ${b.pincode} • ${b.dateSlot}</div>
+                        <div class="text-[#5D6E63]">📍 ${b.address}</div>
+                      </div>
+                      <div class="flex items-center gap-2">
+                        <span class="font-black text-sm">₹${b.total}</span>
+                        <select onchange="updateBookingStatus('${b.id}',this.value)" class="px-3 py-1.5 rounded-xl bg-white font-extrabold outline-none">
+                          ${["Confirmed", "In Progress", "Completed"].map(function(st) { return '<option ' + (b.status === st ? "selected" : "") + '>' + st + '</option>'; }).join("")}
+                        </select>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            ` : ""}
+
+            <!-- Express Orders Queue -->
+            ${((!isAdmin && scopedOrders.length) || (isAdmin && state.adminVertical === "qc" && state.adminQcSubTab === "orders")) ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
+                <div class="font-extrabold text-sm">⚡ Express Store Orders (${scopedOrders.length})</div>
+                ${scopedOrders.map(function(o) {
+                  return `
+                    <div class="p-3.5 rounded-2xl bg-[#EDF2EC] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <div>
+                        <div class="font-black">${o.id} • ${o.customerName} (${o.customerPhone}) • Pincode ${o.pincode}</div>
+                        <div class="text-[#5D6E63]">${o.items.map(function(i) { return i.name + " ×" + i.qty; }).join(", ")}</div>
+                        <div class="text-[#5D6E63]">📍 ${o.address}</div>
+                      </div>
+                      <div class="flex items-center gap-2">
+                        <span class="font-black text-sm">₹${o.total}</span>
+                        <select onchange="updateOrderStatus('${o.id}',this.value)" class="px-3 py-1.5 rounded-xl bg-white font-extrabold outline-none">
+                          ${["Pending", "Out for Delivery", "Delivered"].map(function(st) { return '<option ' + (o.status === st ? "selected" : "") + '>' + st + '</option>'; }).join("")}
+                        </select>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            ` : ""}
+          </main>
+        </div>
+      `;
+    }
+
+    function renderModals() {
+      var root = document.getElementById("modal-root");
+      if (!root) return;
+      if (!state.modal) {
+        root.innerHTML = "";
+        return;
+      }
+
+      if (state.modal === "pincode") {
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+            <div class="w-full max-w-md bg-white rounded-3xl p-5 border border-[#D6E2D9] shadow-xl space-y-3.5">
+              <div class="flex items-center justify-between">
+                <h3 class="font-oswald text-xl font-bold">SELECT DELIVERY PINCODE</h3>
+                <button onclick="state.modal=null;render()" class="w-8 h-8 rounded-full bg-[#EDF2EC] text-xs font-bold">✕</button>
+              </div>
+              <p class="text-xs text-[#5D6E63]">Your pincode assigns your local 15-min Express Hub and verified Pet Care partners.</p>
+              <div class="flex gap-2">
+                <input id="pinGateInp" type="tel" maxlength="6" value="${state.pincode}" placeholder="Enter 6-digit pincode"
+                  class="flex-1 px-3.5 py-2.5 rounded-2xl bg-[#EDF2EC] text-sm font-extrabold outline-none" />
+                <button onclick="applyPincode()" class="px-5 py-2.5 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">Confirm</button>
+              </div>
+              <div class="space-y-1.5 pt-1">
+                <div class="text-[10px] font-extrabold uppercase text-[#5D6E63]">Active Serviceable Zones</div>
+                ${state.pincodes.filter(function(p) { return p.active; }).map(function(p) {
+                  return '<button onclick="applyPincode(\'' + p.pincode + '\')" class="w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl border text-xs font-bold ' + (state.pincode === p.pincode ? 'bg-[#E5F1E7] border-[#1E7A3E] text-[#1E7A3E]' : 'bg-white border-[#D6E2D9]') + '"><span>📍 ' + p.pincode + ' • ' + p.areaName + '</span><span>Select ›</span></button>';
+                }).join("")}
+              </div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (state.modal === "profile") {
+        var qcHistory = (state.orders || []).filter(function(o) {
+          return state.customerLoggedIn ? o.customerPhone === state.customerPhone : o.customerPhone === "guest";
+        });
+        var careHistory = (state.bookings || []).filter(function(b) {
+          return state.customerLoggedIn ? b.customerPhone === state.customerPhone : b.customerPhone === "guest";
+        });
+        var histTab = state.profileHistoryTab || "qc";
+        var isSignup = state.authTab === "signup";
+
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4" onclick="if(event.target===this){state.modal=null;render();}">
+            <div class="w-full max-w-lg bg-white rounded-3xl p-5 border border-[#D6E2D9] shadow-xl max-h-[90vh] overflow-y-auto space-y-4">
+              <div class="flex items-center justify-between">
+                <h3 class="font-oswald text-xl font-bold">ACCOUNT, ADDRESSES & HISTORY</h3>
+                <button onclick="state.modal=null;render()" class="w-8 h-8 rounded-full bg-[#EDF2EC] text-xs font-bold">✕</button>
+              </div>
+
+              ${!state.customerLoggedIn ? `
+                <!-- Optional Mobile + Password Cloud Account Sync Card -->
+                <div class="p-4 rounded-2xl bg-[#EDF2EC] border border-[#D6E2D9] space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <div>
+                      <div class="text-xs font-extrabold text-[#1E7A3E]">☁️ Save & Sync Across Devices</div>
+                      <div class="text-[11px] text-[#5D6E63]">Sign in or create an account with Mobile + Password</div>
+                    </div>
+                    <div class="flex gap-1 p-0.5 rounded-xl bg-white border border-[#D6E2D9]">
+                      <button onclick="switchAuthTab('login')" class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold ${!isSignup ? 'bg-[#1E7A3E] text-white' : 'text-[#5D6E63]'}">Sign In</button>
+                      <button onclick="switchAuthTab('signup')" class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold ${isSignup ? 'bg-[#1E7A3E] text-white' : 'text-[#5D6E63]'}">Create</button>
+                    </div>
+                  </div>
+                  ${state.authError ? '<div class="p-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold">⚠️ ' + state.authError + '</div>' : ""}
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    ${isSignup ? '<input id="authNameInp" placeholder="Full Name" class="px-3 py-2 rounded-xl bg-white text-xs font-bold outline-none" />' : ""}
+                    <input id="authPhoneInp" type="tel" maxlength="10" placeholder="10-Digit Mobile" class="px-3 py-2 rounded-xl bg-white text-xs font-bold outline-none" />
+                    <input id="authPassInp" type="password" placeholder="Password (min 4 chars)" class="px-3 py-2 rounded-xl bg-white text-xs font-bold outline-none" />
+                    <button onclick="handleCustomerAuth('${isSignup ? "signup" : "login"}')" class="py-2 px-3 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">
+                      ${isSignup ? "Create Account →" : "Sign In →"}
+                    </button>
+                  </div>
+                </div>
+              ` : `
+                <div class="p-3 rounded-2xl bg-[#E5F1E7] border border-[#1E7A3E]/25 flex items-center justify-between gap-2 text-xs">
+                  <div>
+                    <div class="font-extrabold text-[#1E7A3E]">✅ Signed In • +91 ${state.customerPhone}</div>
+                    <div class="text-[11px] text-[#5D6E63]">Profile & saved addresses synced with the-pet-care cloud</div>
+                  </div>
+                  <button onclick="logoutCustomer()" class="px-3 py-1.5 rounded-xl bg-white text-rose-600 font-extrabold shrink-0">Sign Out</button>
+                </div>
+              `}
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label class="text-[11px] font-bold text-[#5D6E63]">Parent Name</label>
+                  <input id="custNameInp" value="${state.customerName}" class="mt-1 w-full px-3 py-2 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                </div>
+                <div>
+                  <label class="text-[11px] font-bold text-[#5D6E63]">Mobile Number</label>
+                  <input id="custPhoneInp" value="${state.customerPhone}" placeholder="10-digit mobile" class="mt-1 w-full px-3 py-2 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                </div>
+              </div>
+
+              <div class="space-y-2">
+                <div class="text-xs font-extrabold">Saved Delivery Addresses (${state.savedAddresses.length})</div>
+                ${state.savedAddresses.length ? state.savedAddresses.map(function(a) {
+                  var active = a.id === state.selectedAddressId;
+                  return `
+                    <div onclick="selectSavedAddress('${a.id}')"
+                      class="p-3 rounded-2xl border cursor-pointer flex items-center justify-between gap-2 ${active ? 'bg-[#E5F1E7]/70 border-[#1E7A3E]' : 'bg-[#EDF2EC] border-transparent'}">
+                      <div class="min-w-0">
+                        <div class="text-xs font-extrabold">${a.label} ${active ? "• Active" : ""}</div>
+                        <div class="text-[11px] text-[#5D6E63] truncate">${a.text}</div>
+                      </div>
+                      <button onclick="event.stopPropagation();deleteSavedAddress('${a.id}')" class="px-2 py-1 rounded-lg bg-white text-rose-600 text-[11px] font-bold">Del</button>
+                    </div>
+                  `;
+                }).join("") : '<div class="p-3 rounded-2xl bg-[#EDF2EC] text-xs text-[#5D6E63]">No saved addresses yet. Add your delivery address below.</div>'}
+              </div>
+
+              <div class="p-3.5 rounded-2xl bg-[#EDF2EC] space-y-2">
+                <div class="text-xs font-extrabold">+ Add Another Address</div>
+                <div class="flex gap-2">
+                  <select id="newAddrLabel" class="px-3 py-2 rounded-xl bg-white text-xs font-bold outline-none">
+                    <option>Home</option>
+                    <option>Office</option>
+                    <option>Parents</option>
+                    <option>Other</option>
+                  </select>
+                  <input id="newAddrText" placeholder="House/Flat No, Street, Landmark..." class="flex-1 px-3 py-2 rounded-xl bg-white text-xs outline-none" />
+                  <button onclick="addSavedAddress()" class="px-3.5 py-2 rounded-xl bg-[#18221D] text-white text-xs font-extrabold">Add</button>
+                </div>
+              </div>
+
+              <!-- Order & Booking History (Quick Commerce + Pet Care) -->
+              <div class="pt-2 border-t border-[#D6E2D9] space-y-2.5">
+                <div class="flex items-center justify-between">
+                  <div class="text-xs font-extrabold uppercase text-[#18221D]">My Order & Booking History</div>
+                  <span class="text-[11px] font-bold text-[#5D6E63]">${qcHistory.length + careHistory.length} Total</span>
+                </div>
+
+                <div class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#EDF2EC]">
+                  <button onclick="state.profileHistoryTab='qc';render()"
+                    class="py-2 rounded-xl text-xs font-extrabold transition ${histTab === 'qc' ? 'bg-white text-[#1E7A3E] shadow-xs' : 'text-[#5D6E63]'}">
+                    ⚡ Quick Commerce (${qcHistory.length})
+                  </button>
+                  <button onclick="state.profileHistoryTab='care';render()"
+                    class="py-2 rounded-xl text-xs font-extrabold transition ${histTab === 'care' ? 'bg-white text-[#1E7A3E] shadow-xs' : 'text-[#5D6E63]'}">
+                    🐾 Pet Care & Pooling (${careHistory.length})
+                  </button>
+                </div>
+
+                ${histTab === "qc" ? `
+                  <div class="space-y-2 max-h-52 overflow-y-auto pr-0.5">
+                    ${qcHistory.length ? qcHistory.map(function(o) {
+                      var badgeCls = o.status === "Delivered"
+                        ? "bg-[#E5F1E7] text-[#1E7A3E]"
+                        : o.status === "Cancelled"
+                          ? "bg-rose-100 text-rose-700"
+                          : "bg-amber-100 text-amber-800";
+                      return `
+                        <div class="p-3 rounded-2xl bg-[#EDF2EC] border border-[#D6E2D9] text-xs space-y-1">
+                          <div class="flex items-center justify-between">
+                            <span class="font-black">${o.id} • ₹${o.total}</span>
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${badgeCls}">${o.status}</span>
+                          </div>
+                          <div class="text-[#18221D] font-bold">${o.items.map(function(i) { return i.name + " ×" + i.qty; }).join(", ")}</div>
+                          <div class="text-[11px] text-[#5D6E63]">📍 Pincode ${o.pincode} • ${o.paymentMode}</div>
+                        </div>
+                      `;
+                    }).join("") : '<div class="p-4 rounded-2xl bg-[#EDF2EC] text-center text-xs text-[#5D6E63]">No Quick Commerce orders yet.</div>'}
+                  </div>
+                ` : `
+                  <div class="space-y-2 max-h-52 overflow-y-auto pr-0.5">
+                    ${careHistory.length ? careHistory.map(function(b) {
+                      var badgeCls = b.status === "Completed"
+                        ? "bg-[#E5F1E7] text-[#1E7A3E]"
+                        : b.status === "Cancelled"
+                          ? "bg-rose-100 text-rose-700"
+                          : "bg-amber-100 text-amber-800";
+                      var verticalTag = b.serviceVertical === "pooling" ? "🏡 Pet Pooling" : b.serviceVertical === "breeds" ? "🐕 Breed Inquiry" : "🩺 Care & Vet";
+                      return `
+                        <div class="p-3 rounded-2xl bg-[#EDF2EC] border border-[#D6E2D9] text-xs space-y-1">
+                          <div class="flex items-center justify-between">
+                            <span class="font-black">${b.id} • ₹${b.total}</span>
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${badgeCls}">${b.status}</span>
+                          </div>
+                          <div class="font-bold text-[#18221D]">${verticalTag} • ${b.title}</div>
+                          <div class="text-[11px] text-[#5D6E63]">Pet: ${b.petName} • ${b.dateSlot}</div>
+                        </div>
+                      `;
+                    }).join("") : '<div class="p-4 rounded-2xl bg-[#EDF2EC] text-center text-xs text-[#5D6E63]">No Pet Care or Pooling bookings yet.</div>'}
+                  </div>
+                `}
+              </div>
+
+              <div class="flex justify-end pt-2 border-t border-[#D6E2D9]">
+                <button onclick="saveCustomerDetails()" class="px-6 py-2.5 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">Save Profile</button>
+              </div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (state.modal === "add_pet") {
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4" onclick="if(event.target===this){state.modal=null;render();}">
+            <div class="w-full max-w-md bg-white rounded-3xl p-5 border border-[#D6E2D9] space-y-3">
+              <div class="flex items-center justify-between">
+                <h3 class="font-oswald text-lg font-bold">CREATE DIGITAL PET ID</h3>
+                <button onclick="state.modal=null;render()" class="w-8 h-8 rounded-full bg-[#EDF2EC] text-xs font-bold">✕</button>
+              </div>
+              <input id="newPetName" placeholder="Pet Name (e.g. Bella)" class="w-full px-3.5 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              <div class="grid grid-cols-2 gap-2">
+                <select id="newPetSpecies" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none">
+                  <option>Dog</option>
+                  <option>Cat</option>
+                  <option>Bird</option>
+                </select>
+                <input id="newPetBreed" placeholder="Breed (e.g. Beagle)" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              </div>
+              <input id="newPetWeight" type="number" placeholder="Weight in kg (e.g. 12)" class="w-full px-3.5 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              <button onclick="addNewPetProfile()" class="w-full py-3 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">Save Pet Passport</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (state.modal === "staff_pin") {
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onclick="if(event.target===this){state.modal=null;render();}">
+            <div class="w-full max-w-xs bg-white rounded-3xl p-5 text-center space-y-3">
+              <div class="font-oswald text-lg font-bold">🔒 AUTHORIZED ACCESS</div>
+              <p class="text-xs text-[#5D6E63]">Enter your 4-digit access PIN.</p>
+              <input id="staffPinInp" type="password" maxlength="4" placeholder="••••"
+                class="w-full text-center tracking-[0.5em] py-3 rounded-2xl bg-[#EDF2EC] text-lg font-black outline-none" />
+              <button onclick="verifyStaffPin()" class="w-full py-3 rounded-2xl bg-[#18221D] text-white text-xs font-extrabold">Unlock Portal</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (state.modal === "add_product" || state.modal === "add_breed") {
+        var isBreedModal = state.modal === "add_breed";
+        var editItem = state.editingItemId ? state.products.find(function(x) { return x.id === state.editingItemId; }) : null;
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4" onclick="if(event.target===this){state.modal=null;state.editingItemId=null;render();}">
+            <div class="w-full max-w-md bg-white rounded-3xl p-5 space-y-3 max-h-[90vh] overflow-y-auto">
+              <div class="flex items-center justify-between">
+                <h3 class="font-oswald text-lg font-bold">${editItem ? "EDIT" : "ADD"} ${isBreedModal ? "LIVE PET / BREED" : "HUB PRODUCT"}</h3>
+                <button onclick="state.modal=null;state.editingItemId=null;render()" class="w-8 h-8 rounded-full bg-[#EDF2EC] text-xs font-bold">✕</button>
+              </div>
+              <input id="catItemName" value="${editItem ? editItem.name : ""}" placeholder="${isBreedModal ? "Breed Name (e.g. Labrador Puppy)" : "Product Name"}" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              <div class="grid grid-cols-2 gap-2">
+                <select id="catItemCat" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none">
+                  ${isBreedModal
+                    ? ['Dog', 'Cat', 'Bird'].map(function(c) { return '<option ' + (editItem && editItem.category === c ? "selected" : "") + '>' + c + '</option>'; }).join("")
+                    : EXPRESS_CATEGORIES.filter(function(c) { return c.name !== "All"; }).map(function(c) { return '<option ' + (editItem && editItem.category === c.name ? "selected" : "") + '>' + c.name + '</option>'; }).join("")}
+                </select>
+                <input id="catItemSize" value="${editItem ? editItem.size : ""}" placeholder="${isBreedModal ? "Age & Gender (e.g. 8 Weeks • Male)" : "Pack Size (e.g. 1.2 kg)"}" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                <input id="catItemPrice" type="number" value="${editItem ? editItem.price : ""}" placeholder="Selling Price ₹" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                <input id="catItemMrp" type="number" value="${editItem ? editItem.mrp : ""}" placeholder="MRP ₹" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              </div>
+              ${state.staffRole === "admin" ? `
+                <select id="catItemHub" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none">
+                  ${state.hubs.map(function(h) { return '<option value="' + h.id + '" ' + (editItem && editItem.hubId === h.id ? "selected" : "") + '>' + h.name + ' (' + h.pincode + ')</option>'; }).join("")}
+                </select>
+              ` : ""}
+              <input id="catItemImg" value="${editItem ? editItem.image : ""}" placeholder="Photo URL (optional)" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs outline-none" />
+              <textarea id="catItemDesc" rows="2" placeholder="Description / KCI & Vaccine notes..." class="w-full px-3 py-2 rounded-xl bg-[#EDF2EC] text-xs outline-none">${editItem ? editItem.desc : ""}</textarea>
+              <label class="flex items-center gap-2 text-xs font-bold">
+                <input id="catItemIsPet" type="checkbox" ${(isBreedModal || (editItem && editItem.isPet)) ? "checked" : ""} /> List in Pet Care → Breeds (Live Pet)
+              </label>
+              <button onclick="addCatalogItem('${editItem ? editItem.id : ""}')" class="w-full py-3 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">Save & Publish</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (state.modal === "manage_service") {
+        var editSrv = state.editingItemId ? state.services.find(function(s) { return s.id === state.editingItemId; }) : null;
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4" onclick="if(event.target===this){state.modal=null;state.editingItemId=null;render();}">
+            <div class="w-full max-w-md bg-white rounded-3xl p-5 space-y-3 max-h-[90vh] overflow-y-auto">
+              <div class="flex items-center justify-between">
+                <h3 class="font-oswald text-lg font-bold">🩺 ${editSrv ? "EDIT" : "ADD"} CARE / VET SERVICE</h3>
+                <button onclick="state.modal=null;state.editingItemId=null;render()" class="w-8 h-8 rounded-full bg-[#EDF2EC] text-xs font-bold">✕</button>
+              </div>
+              <input id="srvTitleInp" value="${editSrv ? editSrv.title : ""}" placeholder="Service Title (e.g. Full Tick Bath & Nail Trim)" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              <div class="grid grid-cols-3 gap-2">
+                <input id="srvDurInp" value="${editSrv ? editSrv.duration : "60 Mins"}" placeholder="Duration" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                <input id="srvPriceInp" type="number" value="${editSrv ? editSrv.price : ""}" placeholder="Price ₹" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                <input id="srvMrpInp" type="number" value="${editSrv ? editSrv.mrp : ""}" placeholder="MRP ₹" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              </div>
+              <input id="srvImgInp" value="${editSrv ? editSrv.image : ""}" placeholder="Service Banner Image URL (optional)" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs outline-none" />
+              <textarea id="srvIncInp" rows="3" placeholder="What's included (one item per line)...">${editSrv ? editSrv.includes.join("\n") : ""}</textarea>
+              <button onclick="saveCareServiceAdmin('${editSrv ? editSrv.id : ""}')" class="w-full py-3 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">Save Service</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (state.modal === "add_hub") {
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4" onclick="if(event.target===this){state.modal=null;render();}">
+            <div class="w-full max-w-md bg-white rounded-3xl p-5 space-y-3 max-h-[90vh] overflow-y-auto">
+              <div class="flex items-center justify-between">
+                <h3 class="font-oswald text-lg font-bold">🏪 LAUNCH NEW MICRO-HUB & PINCODE</h3>
+                <button onclick="state.modal=null;render()" class="w-8 h-8 rounded-full bg-[#EDF2EC] text-xs font-bold">✕</button>
+              </div>
+              <input id="hubNameInp" placeholder="Hub Name (e.g. Pitampura Express Hub)" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              <div class="grid grid-cols-2 gap-2">
+                <input id="hubPinCodeInp" type="tel" maxlength="6" placeholder="6-Digit Pincode" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                <input id="hubAreaInp" placeholder="Area Name (e.g. Pitampura)" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                <input id="hubEtaInp" value="15 Mins" placeholder="Delivery ETA" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                <input id="hubStaffPinInp" type="tel" maxlength="4" placeholder="4-Digit Vendor PIN" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              </div>
+              <input id="hubPhoneInp" value="918851546027" placeholder="Hub WhatsApp Phone" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              <input id="hubAddrInp" placeholder="Full Street Address" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs outline-none" />
+              <label class="flex items-center gap-2 text-xs font-bold">
+                <input id="hubPetSaleInp" type="checkbox" checked /> Allow Live Pet Sales in this Hub
+              </label>
+              <button onclick="addHubAndPincodeAdmin()" class="w-full py-3 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">Launch Hub & Pincode</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (state.modal === "add_care_vendor") {
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4" onclick="if(event.target===this){state.modal=null;render();}">
+            <div class="w-full max-w-md bg-white rounded-3xl p-5 space-y-3">
+              <div class="flex items-center justify-between">
+                <h3 class="font-oswald text-lg font-bold">🤝 ONBOARD PET CARE PARTNER</h3>
+                <button onclick="state.modal=null;render()" class="w-8 h-8 rounded-full bg-[#EDF2EC] text-xs font-bold">✕</button>
+              </div>
+              <input id="cvNameInp" placeholder="Partner / Clinic Name (e.g. Happy Tails Groomers)" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              <div class="grid grid-cols-2 gap-2">
+                <input id="cvSpecInp" placeholder="Specialty (e.g. Grooming & Boarding)" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                <input id="cvPinInp" type="tel" maxlength="4" placeholder="4-Digit Vendor PIN" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              </div>
+              <input id="cvPhoneInp" placeholder="Partner WhatsApp Phone" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              <input id="cvAreasInp" value="${state.pincode}" placeholder="Pincodes covered (comma separated)" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              <button onclick="addCareVendorAdmin()" class="w-full py-3 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">Save Pet Care Vendor</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (state.modal === "add_care_pincode") {
+        var vendorOpts = [{ id: "own_hub", name: "Our Own Hub" }].concat(state.careVendors);
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4" onclick="if(event.target===this){state.modal=null;render();}">
+            <div class="w-full max-w-md bg-white rounded-3xl p-5 space-y-3">
+              <div class="flex items-center justify-between">
+                <h3 class="font-oswald text-lg font-bold">📍 ADD PET CARE PINCODE</h3>
+                <button onclick="state.modal=null;render()" class="w-8 h-8 rounded-full bg-[#EDF2EC] text-xs font-bold">✕</button>
+              </div>
+              <p class="text-xs text-[#5D6E63]">Activate Pet Care, Pooling & Breeds in a new pincode without needing a Quick Commerce dark store.</p>
+              <div class="grid grid-cols-2 gap-2">
+                <input id="cpOnlyPinInp" type="tel" maxlength="6" placeholder="6-Digit Pincode" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                <input id="cpOnlyAreaInp" placeholder="Area Name (e.g. Shalimar Bagh)" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              </div>
+              <div>
+                <label class="text-[11px] font-bold text-[#5D6E63]">Default Assigned Pet Care Vendor</label>
+                <select id="cpOnlyVendorInp" class="mt-1 w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none">
+                  ${vendorOpts.map(function(v) { return '<option value="' + v.id + '">' + v.name + '</option>'; }).join("")}
+                </select>
+              </div>
+              <button onclick="addCareOnlyPincodeAdmin()" class="w-full py-3 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">Activate Pincode for Pet Care</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (state.modal === "provider_detail") {
+        var hub = getActiveHub();
+        var isHub = state.modalProviderId === "hub";
+        var pl = isHub ? {
+          id: "hub",
+          name: "Our Hub Care Suite (" + hub.name + ")",
+          uspBadge: "24/7 On-Call Vet + Private Climate-Controlled Suites",
+          uspTagline: "Medical-grade hygiene, live CCTV access, and zero cross-pet contact for complete peace of mind.",
+          area: hub.area + " • Pincode " + state.pincode,
+          rating: "4.9",
+          stays: 120,
+          pricePerNight: 699,
+          hostPhoto: "https://images.unsplash.com/photo-1628009368231-7bb7cfcb0def?auto=format&fit=crop&w=300&q=80",
+          gallery: [
+            "https://images.unsplash.com/photo-1516734212186-a967f81ad0d7?auto=format&fit=crop&w=600&q=80",
+            "https://images.unsplash.com/photo-1628009368231-7bb7cfcb0def?auto=format&fit=crop&w=600&q=80"
+          ],
+          offerings: [
+            "Individual Sanitized Air-Conditioned Glass & Orthopedic Suites",
+            "24/7 On-Site Veterinary Supervision & Emergency First-Aid",
+            "Live Parent CCTV Check-in + 3 Scheduled Outdoor Walks Daily",
+            "Strict Vaccination Verification for Every Checked-In Pet"
+          ],
+          reviews: [
+            { parent: "Neha G.", pet: "Shih Tzu", rating: "5.0", date: "4 days ago", text: "Loved being able to check on my puppy anytime. Super hygienic and attentive staff!" },
+            { parent: "Siddharth R.", pet: "Persian Cat", rating: "4.9", date: "2 weeks ago", text: "Separate quiet feline wing kept Milo completely stress-free during our 3-day trip." }
+          ]
+        } : (state.poolers.find(function(x) { return x.id === state.modalProviderId; }) || state.poolers[0]);
+
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onclick="if(event.target===this){state.modal=null;render();}">
+            <div class="w-full max-w-xl bg-white rounded-3xl p-5 border border-[#D6E2D9] shadow-2xl max-h-[90vh] overflow-y-auto space-y-4">
+              <!-- Header -->
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3">
+                  <img src="${pl.hostPhoto}" class="w-12 h-12 rounded-2xl object-cover border-2 border-[#1E7A3E]" />
+                  <div>
+                    <div class="flex items-center gap-2">
+                      <h3 class="font-oswald text-xl font-bold leading-tight">${pl.name}</h3>
+                      <span class="px-2 py-0.5 rounded-full bg-[#E5F1E7] text-[#1E7A3E] text-xs font-extrabold">★ ${pl.rating} (${pl.stays} stays)</span>
+                    </div>
+                    <div class="text-xs text-[#5D6E63] mt-0.5">📍 ${pl.area}</div>
+                  </div>
+                </div>
+                <button onclick="state.modal=null;render()" class="w-8 h-8 rounded-full bg-[#EDF2EC] text-xs font-bold shrink-0">✕</button>
+              </div>
+
+              <!-- Unique USP Highlight Banner -->
+              <div class="p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
+                <div class="text-[11px] font-black uppercase text-amber-900">✨ Unique Selling Proposition (USP)</div>
+                <div class="font-extrabold text-sm text-[#18221D] mt-0.5">${pl.uspBadge}</div>
+                <p class="text-xs text-[#5D6E63] mt-1">${pl.uspTagline}</p>
+              </div>
+
+              <!-- Home / Facility Photo Strip -->
+              <div class="flex gap-2.5 overflow-x-auto no-scrollbar">
+                ${pl.gallery.map(function(imgUrl) {
+                  return '<img src="' + imgUrl + '" class="w-44 h-28 rounded-2xl object-cover bg-[#E5F1E7] shrink-0 border border-[#D6E2D9]" />';
+                }).join("")}
+              </div>
+
+              <!-- What This Provider Offers -->
+              <div class="p-4 rounded-2xl bg-[#EDF2EC] space-y-2">
+                <div class="text-xs font-extrabold uppercase text-[#1E7A3E]">What ${pl.name} Offers</div>
+                <ul class="space-y-1.5 text-xs text-[#18221D]">
+                  ${pl.offerings.map(function(off) {
+                    return '<li class="flex items-start gap-2"><span class="text-[#1E7A3E] font-black">✓</span><span>' + off + '</span></li>';
+                  }).join("")}
+                </ul>
+              </div>
+
+              <!-- Verified Pet Parent Reviews -->
+              <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <div class="text-xs font-extrabold uppercase text-[#5D6E63]">Verified Pet Parent Reviews (${pl.reviews.length})</div>
+                  <span class="text-xs font-extrabold text-[#1E7A3E]">100% Verified Stays</span>
+                </div>
+                ${pl.reviews.map(function(rev) {
+                  return `
+                    <div class="p-3.5 rounded-2xl bg-white border border-[#D6E2D9] space-y-1">
+                      <div class="flex items-center justify-between text-xs">
+                        <div class="font-extrabold">${rev.parent} <span class="text-[#5D6E63] font-semibold">• ${rev.pet}</span></div>
+                        <span class="px-2 py-0.5 rounded-full bg-[#E5F1E7] text-[#1E7A3E] font-extrabold">★ ${rev.rating}</span>
+                      </div>
+                      <p class="text-xs text-[#18221D] leading-relaxed">“${rev.text}”</p>
+                      <div class="text-[10px] text-[#5D6E63]">${rev.date}</div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+
+              <!-- Bottom Action Bar -->
+              <div class="pt-3 border-t border-[#D6E2D9] flex items-center justify-between gap-3">
+                <div>
+                  <div class="text-[11px] text-[#5D6E63]">Stay Tariff</div>
+                  <div class="text-xl font-black">₹${pl.pricePerNight} <span class="text-xs font-semibold text-[#5D6E63]">/ night</span></div>
+                </div>
+                <button onclick="selectProviderAndClose('${pl.id}')" class="px-6 py-3 rounded-2xl bg-[#1E7A3E] text-white font-extrabold text-sm shadow-sm">
+                  Select & Book This Host →
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    function render() {
+      var appEl = document.getElementById("app");
+      if (!appEl) return;
+
+      if (state.staffRole) {
+        appEl.innerHTML = renderGovernancePortal();
+        renderModals();
+        return;
+      }
+
+      var cfg = getPinConfig();
+      var hub = getActiveHub();
+      var pet = getActivePet();
+      var totals = getCartTotals();
+
+      var careNavItems = [
+        { id: "pooling", label: "Pooling", icon: "🏡" },
+        { id: "services", label: "Care & Vet", icon: "🩺" },
+        { id: "petid", label: "Pet ID", icon: "🪪" },
+        { id: "breeds", label: "Breeds", icon: "🐕" }
+      ];
+      var expressNavItems = [
+        { id: "shop", label: "Shop", icon: "🛍️" },
+        { id: "categories", label: "Categories", icon: "⊞" },
+        { id: "wishlist", label: "Wishlist", icon: "❤️" },
+        { id: "cart", label: "Cart (" + totals.count + ")", icon: "🛒" },
+        { id: "store", label: "Store", icon: "📍" }
+      ];
+      var activeNav = state.storeMode === "care" ? careNavItems : expressNavItems;
+
+      var desktopNavHtml = activeNav.map(function(n) {
+        var isAct = (state.storeMode === "care" ? state.careTab : state.expressTab) === n.id;
+        var clickHandler = state.storeMode === "care" ? "setCareTab('" + n.id + "')" : "setExpressTab('" + n.id + "')";
+        return '<button onclick="' + clickHandler + '" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition ' + (isAct ? 'bg-[#E5F1E7] text-[#1E7A3E]' : 'text-[#5D6E63] hover:bg-white') + '">' + n.icon + ' ' + n.label + '</button>';
+      }).join("");
+
+      var mobileNavHtml = activeNav.map(function(n) {
+        var isAct = (state.storeMode === "care" ? state.careTab : state.expressTab) === n.id;
+        var clickHandler = state.storeMode === "care" ? "setCareTab('" + n.id + "')" : "setExpressTab('" + n.id + "')";
+        return '<button onclick="' + clickHandler + '" class="flex flex-col items-center py-1 rounded-xl ' + (isAct ? 'bg-[#E5F1E7] text-[#1E7A3E] font-extrabold' : 'text-[#5D6E63] font-semibold') + '"><span class="text-sm">' + n.icon + '</span><span class="text-[10px] mt-0.5">' + n.label + '</span></button>';
+      }).join("");
+
+      var mainContentHtml = state.storeMode === "care"
+        ? (state.careTab === "pooling"
+            ? renderPoolingTab(hub, pet)
+            : state.careTab === "services"
+              ? renderCareVetTab(pet)
+              : state.careTab === "petid"
+                ? renderPetIdTab(pet)
+                : renderBreedsTab(hub))
+        : renderExpressStore(hub);
+
+      appEl.innerHTML =
+        '<header class="sticky top-0 z-30 bg-[#EDF2EC]/95 backdrop-blur-md border-b border-[#D6E2D9]">' +
+          '<div class="max-w-7xl mx-auto px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">' +
+            '<div class="flex items-center gap-2.5">' +
+              '<div onclick="handleBrandTap()" class="w-10 h-10 rounded-2xl bg-[#1E7A3E] text-white flex items-center justify-center text-xl font-black cursor-pointer shrink-0 select-none">🐾</div>' +
+              '<div>' +
+                '<div onclick="handleBrandTap()" class="font-oswald text-lg font-bold leading-none cursor-pointer select-none">THE PET SHOP</div>' +
+                '<button onclick="state.modal=\'pincode\';render()" class="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-[#D6E2D9] text-[11px] font-bold text-[#1E7A3E]">' +
+                  '<span>📍 ' + cfg.pincode + ' • ' + cfg.areaName + '</span><span>▾</span>' +
+                '</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="flex items-center gap-1 p-1 rounded-2xl bg-white border border-[#D6E2D9]">' +
+              '<button onclick="setStoreMode(\'care\')" class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition ' + (state.storeMode === 'care' ? 'bg-[#1E7A3E] text-white' : 'text-[#5D6E63]') + '">🐾 Pet Care & Pooling</button>' +
+              '<button onclick="setStoreMode(\'express\')" class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition ' + (state.storeMode === 'express' ? 'bg-[#1E7A3E] text-white' : 'text-[#5D6E63]') + '">⚡ Express (' + hub.eta + ')</button>' +
+            '</div>' +
+            '<div class="flex items-center gap-2">' +
+              '<nav class="hidden md:flex items-center gap-1">' + desktopNavHtml + '</nav>' +
+              '<button onclick="state.modal=\'profile\';render()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-white border border-[#D6E2D9] text-xs font-extrabold max-w-[180px]">' +
+                '<span>' + (state.customerLoggedIn ? "✅" : "👤") + '</span><span class="truncate">' + (state.customerLoggedIn ? state.customerName : "Sign In / Profile") + '</span>' +
+              '</button>' +
+            '</div>' +
+          '</div>' +
+        '</header>' +
+        '<main class="max-w-7xl w-full mx-auto px-3.5 py-4 pb-24 md:pb-8 flex-1">' + mainContentHtml + '</main>' +
+        '<nav class="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white border-t border-[#D6E2D9] px-2 py-1.5">' +
+          '<div class="grid grid-cols-' + activeNav.length + ' gap-1">' + mobileNavHtml + '</div>' +
+        '</nav>';
+
+      renderModals();
+    }
+
+    window.render = render;
+
+    // Immediate synchronous render + automatic Firestore cloud hydration
+    render();
+    hydrateCloudSessionOnBoot();
+  </script>
+</body>
+</html>
