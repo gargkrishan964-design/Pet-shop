@@ -376,6 +376,7 @@
       customerPhone: safeStorage.getItem("tps_cust_phone") || "",
       customerLoggedIn: safeStorage.getItem("tps_cust_logged") === "1",
       authTab: "login",
+      authStep: "phone",
       authError: "",
       localAccounts: (function() {
         try { return JSON.parse(safeStorage.getItem("tps_local_accounts") || "{}"); } catch (e) { return {}; }
@@ -580,106 +581,25 @@
       render();
     };
 
-    window.handleCustomerAuth = function(mode) {
-      var phoneRaw = (document.getElementById("authPhoneInp") ? document.getElementById("authPhoneInp").value : "").replace(/\D/g, "");
-      var pass = (document.getElementById("authPassInp") ? document.getElementById("authPassInp").value : "").trim();
-      var name = (document.getElementById("authNameInp") ? document.getElementById("authNameInp").value : "").trim();
+    // Phone OTP flow is implemented by the Firebase Auth module at the end of this file.
+    window.handleCustomerAuth = function() {
+      if (window.startPetShopPhoneOtp) window.startPetShopPhoneOtp();
+      else { state.authError = "Authentication is loading. Please try again in a moment."; render(); }
+    };
 
-      if (phoneRaw.length < 10) {
-        state.authError = "Enter a valid 10-digit mobile number.";
-        render();
-        return;
-      }
-      if (pass.length < 4) {
-        state.authError = "Password must be at least 4 characters.";
-        render();
-        return;
-      }
-      if (mode === "signup" && !name) {
-        state.authError = "Enter your full name to create an account.";
-        render();
-        return;
-      }
+    window.verifyCustomerOtp = function() {
+      if (window.verifyPetShopPhoneOtp) window.verifyPetShopPhoneOtp();
+      else { state.authError = "Authentication is loading. Please try again in a moment."; render(); }
+    };
 
-      var phone = phoneRaw.slice(-10);
+    window.changeCustomerPhone = function() {
+      state.authStep = "phone";
       state.authError = "";
-
-      var finishAuth = function(existing) {
-        if (mode === "login") {
-          if (!existing) {
-            state.authError = "No account found for +91 " + phone + ". Switch to Create Account.";
-            render();
-            return;
-          }
-          if (String(existing.password || "") !== pass) {
-            state.authError = "Incorrect password. Please try again.";
-            render();
-            return;
-          }
-          state.customerName = existing.name || "Pet Parent";
-          state.customerPhone = phone;
-          state.customerLoggedIn = true;
-          state.savedAddresses = Array.isArray(existing.savedAddresses) ? existing.savedAddresses : [];
-          state.selectedAddressId = existing.selectedAddressId || (state.savedAddresses[0] ? state.savedAddresses[0].id : "");
-          state.pets = Array.isArray(existing.pets) ? existing.pets : [];
-          state.activePetId = existing.activePetId || (state.pets[0] ? state.pets[0].id : "");
-          state.localAccounts[phone] = existing;
-        } else {
-          if (existing) {
-            state.authError = "+91 " + phone + " is already registered. Please Sign In.";
-            render();
-            return;
-          }
-          // Fresh new account starts with clean empty addresses & pets
-          state.customerName = name;
-          state.customerPhone = phone;
-          state.customerLoggedIn = true;
-          state.savedAddresses = [];
-          state.selectedAddressId = "";
-          state.pets = [];
-          state.activePetId = "";
-          var newRecord = {
-            phone: phone,
-            name: state.customerName,
-            password: pass,
-            savedAddresses: [],
-            selectedAddressId: "",
-            pets: [],
-            activePetId: "",
-            updatedAtISO: new Date().toISOString()
-          };
-          state.localAccounts[phone] = newRecord;
-          syncDoc("customers", phone, newRecord);
-        }
-
-        safeStorage.setItem("tps_local_accounts", JSON.stringify(state.localAccounts));
-        safeStorage.setItem("tps_cust_logged", "1");
-        safeStorage.setItem("tps_cust_name", state.customerName);
-        safeStorage.setItem("tps_cust_phone", state.customerPhone);
-        safeStorage.setItem("tps_saved_addrs", JSON.stringify(state.savedAddresses));
-        safeStorage.setItem("tps_sel_addr_id", state.selectedAddressId);
-        safeStorage.setItem("tps_user_pets", JSON.stringify(state.pets));
-        safeStorage.setItem("tps_active_pet_id", state.activePetId);
-        hydrateCloudSessionOnBoot();
-        render();
-        showToast("Welcome, " + state.customerName + "!");
-      };
-
-      var localHit = state.localAccounts[phone] || null;
-      if (typeof fetch === "function") {
-        fetch(FIRESTORE_BASE + "/customers/" + encodeURIComponent(phone))
-          .then(function(res) { return res.ok ? res.json() : null; })
-          .then(function(docJson) {
-            var cloudRec = parseFirestoreDocFields(docJson);
-            finishAuth(cloudRec || localHit);
-          })
-          .catch(function() { finishAuth(localHit); });
-      } else {
-        finishAuth(localHit);
-      }
+      render();
     };
 
     window.logoutCustomer = function() {
+      if (window.signOutPetShopFirebase) window.signOutPetShopFirebase().catch(function() {});
       state.customerLoggedIn = false;
       state.customerName = "Guest Pet Parent";
       state.customerPhone = "";
@@ -2659,27 +2579,25 @@
               </div>
 
               ${!state.customerLoggedIn ? `
-                <!-- Optional Mobile + Password Cloud Account Sync Card -->
-                <div class="p-4 rounded-2xl bg-[#EDF2EC] border border-[#D6E2D9] space-y-2.5">
-                  <div class="flex items-center justify-between">
-                    <div>
-                      <div class="text-xs font-extrabold text-[#1E7A3E]">☁️ Save & Sync Across Devices</div>
-                      <div class="text-[11px] text-[#5D6E63]">Sign in or create an account with Mobile + Password</div>
-                    </div>
-                    <div class="flex gap-1 p-0.5 rounded-xl bg-white border border-[#D6E2D9]">
-                      <button onclick="switchAuthTab('login')" class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold ${!isSignup ? 'bg-[#1E7A3E] text-white' : 'text-[#5D6E63]'}">Sign In</button>
-                      <button onclick="switchAuthTab('signup')" class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold ${isSignup ? 'bg-[#1E7A3E] text-white' : 'text-[#5D6E63]'}">Create</button>
-                    </div>
+                <div class="p-4 rounded-2xl bg-[#EDF2EC] border border-[#D6E2D9] space-y-3">
+                  <div>
+                    <div class="text-xs font-extrabold text-[#1E7A3E]">📱 Sign in securely with OTP</div>
+                    <div class="text-[11px] text-[#5D6E63]">We'll send a one-time verification code to your Indian mobile number.</div>
                   </div>
                   ${state.authError ? '<div class="p-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold">⚠️ ' + state.authError + '</div>' : ""}
-                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    ${isSignup ? '<input id="authNameInp" placeholder="Full Name" class="px-3 py-2 rounded-xl bg-white text-xs font-bold outline-none" />' : ""}
-                    <input id="authPhoneInp" type="tel" maxlength="10" placeholder="10-Digit Mobile" class="px-3 py-2 rounded-xl bg-white text-xs font-bold outline-none" />
-                    <input id="authPassInp" type="password" placeholder="Password (min 4 chars)" class="px-3 py-2 rounded-xl bg-white text-xs font-bold outline-none" />
-                    <button onclick="handleCustomerAuth('${isSignup ? "signup" : "login"}')" class="py-2 px-3 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">
-                      ${isSignup ? "Create Account →" : "Sign In →"}
-                    </button>
-                  </div>
+                  ${state.authStep !== "otp" ? `
+                    ${isSignup ? '<input id="authNameInp" placeholder="Your name (optional)" class="w-full px-3 py-2 rounded-xl bg-white text-xs font-bold outline-none" />' : ""}
+                    <div class="flex gap-2">
+                      <span class="px-3 py-2 rounded-xl bg-white text-xs font-extrabold">+91</span>
+                      <input id="authPhoneInp" type="tel" inputmode="numeric" maxlength="10" placeholder="10-digit mobile number" class="min-w-0 flex-1 px-3 py-2 rounded-xl bg-white text-xs font-bold outline-none" />
+                    </div>
+                    <button onclick="handleCustomerAuth()" class="w-full py-2.5 px-3 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">Send OTP →</button>
+                  ` : `
+                    <input id="authOtpInp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Enter 6-digit OTP" class="w-full px-3 py-3 rounded-xl bg-white text-sm font-extrabold tracking-[0.35em] outline-none text-center" />
+                    <button onclick="verifyCustomerOtp()" class="w-full py-2.5 px-3 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">Verify & Sign In →</button>
+                    <button onclick="changeCustomerPhone()" class="w-full py-2 text-[11px] font-bold text-[#1E7A3E]">Change mobile number</button>
+                  `}
+                  <div id="recaptcha-container"></div>
                 </div>
               ` : `
                 <div class="p-3 rounded-2xl bg-[#E5F1E7] border border-[#1E7A3E]/25 flex items-center justify-between gap-2 text-xs">
@@ -3178,6 +3096,149 @@
     // Immediate synchronous render + automatic Firestore cloud hydration
     render();
     hydrateCloudSessionOnBoot();
+  </script>
+
+  <!-- Firebase Phone Authentication (OTP) -->
+  <script type="module">
+    import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+    import { getAuth, RecaptchaVerifier, signInWithPhoneNumber, setPersistence, browserLocalPersistence, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyChBQksr-DNOLJg1eDf_hkAD4oZz-AU-oc",
+      authDomain: "the-pet-care.firebaseapp.com",
+      projectId: "the-pet-care",
+      storageBucket: "the-pet-care.firebasestorage.app",
+      messagingSenderId: "451996554556",
+      appId: "1:451996554556:web:f00218e7d787f4a097ba39",
+      measurementId: "G-F2VSC5VQBY"
+    };
+
+    const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    let recaptchaVerifier = null;
+    let confirmationResult = null;
+    let pendingName = "";
+    let pendingPhone = "";
+
+    await setPersistence(auth, browserLocalPersistence);
+
+    function authMessage(error) {
+      const code = error && error.code ? error.code : "";
+      const messages = {
+        "auth/invalid-phone-number": "Enter a valid 10-digit Indian mobile number.",
+        "auth/too-many-requests": "Too many attempts. Please wait and try again later.",
+        "auth/quota-exceeded": "OTP limit reached for now. Please try again later.",
+        "auth/captcha-check-failed": "reCAPTCHA verification failed. Refresh the page and try again.",
+        "auth/invalid-verification-code": "Incorrect OTP. Please check the code and try again.",
+        "auth/code-expired": "This OTP has expired. Request a new code.",
+        "auth/network-request-failed": "Network issue. Check your internet connection and try again."
+      };
+      return messages[code] || (error && error.message ? error.message : "Could not complete verification. Please try again.");
+    }
+
+    function showAuthError(message) {
+      window.state.authError = message;
+      window.render();
+    }
+
+    window.startPetShopPhoneOtp = async function() {
+      const phoneInput = document.getElementById("authPhoneInp");
+      const nameInput = document.getElementById("authNameInp");
+      const digits = (phoneInput ? phoneInput.value : "").replace(/\D/g, "");
+      if (digits.length !== 10) return showAuthError("Enter a valid 10-digit mobile number.");
+      pendingPhone = digits;
+      pendingName = nameInput ? nameInput.value.trim() : "";
+      window.state.authError = "";
+      try {
+        if (recaptchaVerifier) {
+          try { await recaptchaVerifier.clear(); } catch (_) {}
+          recaptchaVerifier = null;
+        }
+        recaptchaVerifier = new RecaptchaVerifier(auth, "recaptcha-container", { size: "normal" });
+        await recaptchaVerifier.render();
+        confirmationResult = await signInWithPhoneNumber(auth, "+91" + digits, recaptchaVerifier);
+        window.state.authStep = "otp";
+        window.state.authError = "OTP sent to +91 " + digits + ".";
+        window.render();
+      } catch (error) {
+        if (recaptchaVerifier) { try { await recaptchaVerifier.clear(); } catch (_) {} recaptchaVerifier = null; }
+        showAuthError(authMessage(error));
+      }
+    };
+
+    window.verifyPetShopPhoneOtp = async function() {
+      const otpInput = document.getElementById("authOtpInp");
+      const code = (otpInput ? otpInput.value : "").replace(/\D/g, "");
+      if (code.length !== 6) return showAuthError("Enter the 6-digit OTP sent to your mobile.");
+      if (!confirmationResult) return showAuthError("OTP session expired. Please request a new OTP.");
+      try {
+        const credential = await confirmationResult.confirm(code);
+        const user = credential.user;
+        const phone = (user.phoneNumber || ("+91" + pendingPhone)).replace(/^\+91/, "");
+        const existing = window.state.localAccounts[phone] || {};
+        window.state.customerName = existing.name || pendingName || "Pet Parent";
+        window.state.customerPhone = phone;
+        window.state.customerLoggedIn = true;
+        window.state.savedAddresses = Array.isArray(existing.savedAddresses) ? existing.savedAddresses : [];
+        window.state.selectedAddressId = existing.selectedAddressId || (window.state.savedAddresses[0] ? window.state.savedAddresses[0].id : "");
+        window.state.pets = Array.isArray(existing.pets) ? existing.pets : [];
+        window.state.activePetId = existing.activePetId || (window.state.pets[0] ? window.state.pets[0].id : "");
+        const record = { ...existing, phone, name: window.state.customerName, authProvider: "firebase-phone", firebaseUid: user.uid, savedAddresses: window.state.savedAddresses, selectedAddressId: window.state.selectedAddressId, pets: window.state.pets, activePetId: window.state.activePetId, updatedAtISO: new Date().toISOString() };
+        window.state.localAccounts[phone] = record;
+        safeStorage.setItem("tps_local_accounts", JSON.stringify(window.state.localAccounts));
+        safeStorage.setItem("tps_cust_logged", "1");
+        safeStorage.setItem("tps_cust_name", window.state.customerName);
+        safeStorage.setItem("tps_cust_phone", phone);
+        safeStorage.setItem("tps_saved_addrs", JSON.stringify(window.state.savedAddresses));
+        safeStorage.setItem("tps_sel_addr_id", window.state.selectedAddressId);
+        safeStorage.setItem("tps_user_pets", JSON.stringify(window.state.pets));
+        safeStorage.setItem("tps_active_pet_id", window.state.activePetId);
+        window.state.authStep = "phone";
+        window.state.authError = "";
+        confirmationResult = null;
+        if (recaptchaVerifier) { try { await recaptchaVerifier.clear(); } catch (_) {} recaptchaVerifier = null; }
+        window.render();
+        window.showToast("Welcome, " + window.state.customerName + "!");
+      } catch (error) {
+        showAuthError(authMessage(error));
+      }
+    };
+
+    window.signOutPetShopFirebase = function() { return signOut(auth); };
+
+    onAuthStateChanged(auth, async function(user) {
+      if (!user) {
+        if (window.state.customerLoggedIn) {
+          window.state.customerLoggedIn = false;
+          window.state.customerPhone = "";
+          window.state.customerName = "Guest Pet Parent";
+          safeStorage.removeItem("tps_cust_logged");
+          safeStorage.removeItem("tps_cust_phone");
+          safeStorage.setItem("tps_cust_name", window.state.customerName);
+          window.render();
+        }
+        return;
+      }
+      if (!user.phoneNumber) return;
+      const phone = user.phoneNumber.replace(/^\+91/, "");
+      if (window.state.customerLoggedIn && window.state.customerPhone === phone) return;
+      const existing = window.state.localAccounts[phone] || {};
+      window.state.customerPhone = phone;
+      window.state.customerName = existing.name || "Pet Parent";
+      window.state.customerLoggedIn = true;
+      window.state.savedAddresses = Array.isArray(existing.savedAddresses) ? existing.savedAddresses : [];
+      window.state.selectedAddressId = existing.selectedAddressId || (window.state.savedAddresses[0] ? window.state.savedAddresses[0].id : "");
+      window.state.pets = Array.isArray(existing.pets) ? existing.pets : [];
+      window.state.activePetId = existing.activePetId || (window.state.pets[0] ? window.state.pets[0].id : "");
+      safeStorage.setItem("tps_cust_logged", "1");
+      safeStorage.setItem("tps_cust_phone", phone);
+      safeStorage.setItem("tps_cust_name", window.state.customerName);
+      window.render();
+    });
+
+    window.getPetShopFirebaseIdToken = function() {
+      return auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve(null);
+    };
   </script>
 </body>
 </html>
