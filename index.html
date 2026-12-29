@@ -1839,6 +1839,283 @@
         `;
       }
 
+      if (state.expressTab === "wishlist") {
+        var wishedItems = state.products.filter(function(p) { return state.wishlist.includes(p.id); });
+        return `
+          <div class="space-y-4">
+            <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] flex items-center justify-between">
+              <div>
+                <div class="text-[11px] font-extrabold uppercase text-[#1E7A3E]">Saved Favorites</div>
+                <h2 class="font-oswald text-xl font-bold">MY WISHLIST (${wishedItems.length})</h2>
+              </div>
+              <button onclick="setExpressTab('shop')" class="px-4 py-2 rounded-xl bg-[#E5F1E7] text-[#1E7A3E] text-xs font-extrabold">+ Browse Supplies</button>
+            </div>
+            ${!wishedItems.length ? `
+              <div class="bg-white rounded-3xl p-8 text-center border border-[#D6E2D9]">
+                <div class="text-3xl mb-1">🤍</div>
+                <div class="font-extrabold text-sm">Your wishlist is empty</div>
+                <p class="text-xs text-[#5D6E63] mt-1">Tap the heart icon on any product in the Express Shop to save it here.</p>
+                <button onclick="setExpressTab('shop')" class="mt-3 px-5 py-2.5 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">Explore Shop</button>
+              </div>
+            ` : `
+              <div class="grid grid-cols-2 md:grid-cols-4 gap-3.5">
+                ${wishedItems.map(function(p) { return renderExpressCard(p); }).join("")}
+              </div>
+            `}
+          </div>
+        `;
+      }
+
+      if (state.expressTab === "cart") {
+        var cartEntries = Object.values(state.cart || {}).filter(function(c) { return c.qty > 0; });
+        if (!cartEntries.length) {
+          return `
+            <div class="bg-white rounded-3xl p-8 text-center border border-[#D6E2D9] max-w-lg mx-auto space-y-3">
+              <div class="w-16 h-16 rounded-2xl bg-[#E5F1E7] text-[#1E7A3E] flex items-center justify-center text-3xl mx-auto">🛒</div>
+              <h2 class="font-oswald text-2xl font-bold">YOUR EXPRESS CART IS EMPTY</h2>
+              <p class="text-xs text-[#5D6E63]">Add treats, food, or grooming essentials from ${hub.name} for ${hub.eta} doorstep delivery.</p>
+              <button onclick="setExpressTab('shop')" class="px-6 py-3 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">Start Shopping →</button>
+            </div>
+          `;
+        }
+
+        var upsells = hubSupplies.filter(function(p) { return !state.cart[p.id]; }).slice(0, 6);
+        var freeDelPct = Math.min(100, Math.round((totals.itemTotal / 499) * 100));
+        var freeGiftPct = Math.min(100, Math.round((totals.itemTotal / 799) * 100));
+
+        return `
+          <div class="max-w-3xl mx-auto space-y-3.5 pb-6">
+            <!-- 1. Top Savings Pill -->
+            ${totals.totalSaved > 0 ? `
+              <div class="px-4 py-2.5 rounded-2xl bg-[#E5F1E7] border border-[#1E7A3E]/25 flex items-center justify-between text-xs font-extrabold text-[#1E7A3E]">
+                <span>🎉 Yay! You saved ₹${totals.totalSaved} on this order</span>
+                <span>15-Min Express</span>
+              </div>
+            ` : ""}
+
+            <!-- 2. Dual-Tier Free Delivery & Free Gift Progress Bar -->
+            <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
+              <div class="flex items-center justify-between text-xs font-extrabold">
+                <span>${totals.freeDelivery ? "✅ Free Delivery Unlocked!" : "🚚 Add ₹" + (499 - totals.itemTotal) + " more for FREE Delivery"}</span>
+                <span>${totals.freeGift ? "🎁 Free Squeaky Treat Unlocked!" : "🎁 ₹799 for Free Gift"}</span>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <div class="h-2 rounded-full bg-[#EDF2EC] overflow-hidden">
+                  <div class="h-full bg-[#1E7A3E] transition-all" style="width:${freeDelPct}%"></div>
+                </div>
+                <div class="h-2 rounded-full bg-[#EDF2EC] overflow-hidden">
+                  <div class="h-full bg-amber-500 transition-all" style="width:${freeGiftPct}%"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3. Rapid 15-Min SLA Basket -->
+            <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
+              <div class="flex items-center justify-between pb-2.5 border-b border-[#EDF2EC]">
+                <div class="flex items-center gap-2.5">
+                  <div class="w-10 h-10 rounded-2xl bg-[#E5F1E7] text-[#1E7A3E] flex items-center justify-center text-lg">⚡</div>
+                  <div>
+                    <div class="font-extrabold text-sm">Delivery in ${hub.eta}</div>
+                    <div class="text-[11px] text-[#5D6E63]">Shipment of ${totals.count} item(s) from ${hub.name}</div>
+                  </div>
+                </div>
+                <button onclick="setExpressTab('shop')" class="text-xs font-extrabold text-[#1E7A3E]">+ Add More</button>
+              </div>
+
+              <div class="space-y-3">
+                ${cartEntries.map(function(entry) {
+                  var prod = state.products.find(function(p) { return p.id === entry.productId; }) || DEFAULT_PRODUCTS.find(function(p) { return p.id === entry.productId; });
+                  if (!prod) return "";
+                  return `
+                    <div class="flex items-center justify-between gap-3">
+                      <div class="flex items-center gap-3 min-w-0">
+                        <img src="${prod.image}" class="w-12 h-12 rounded-2xl object-cover bg-[#E5F1E7] shrink-0" />
+                        <div class="min-w-0">
+                          <div class="font-extrabold text-xs truncate">${prod.name}</div>
+                          <div class="text-[11px] text-[#5D6E63]">${prod.size}</div>
+                          <div class="text-xs font-black mt-0.5">₹${prod.price * entry.qty} <span class="text-[10px] font-normal text-[#5D6E63] line-through">₹${(prod.mrp || prod.price) * entry.qty}</span></div>
+                        </div>
+                      </div>
+                      <div class="inline-flex items-center gap-2.5 bg-[#1E7A3E] text-white px-3 py-1.5 rounded-xl text-xs font-black shrink-0">
+                        <button onclick="updateCartQty('${prod.id}',-1)">−</button>
+                        <span>${entry.qty}</span>
+                        <button onclick="updateCartQty('${prod.id}',1)">+</button>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+
+            <!-- 4. You Might Also Like (Impulse Strip) -->
+            ${upsells.length ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
+                <div class="text-xs font-extrabold uppercase text-[#5D6E63]">You Might Also Like</div>
+                <div class="flex gap-2.5 overflow-x-auto no-scrollbar pb-1">
+                  ${upsells.map(function(u) {
+                    return `
+                      <div class="w-36 shrink-0 p-2.5 rounded-2xl bg-[#EDF2EC] flex flex-col justify-between">
+                        <div>
+                          <img src="${u.image}" class="w-full h-20 rounded-xl object-cover bg-white" />
+                          <div class="font-bold text-[11px] line-clamp-2 mt-1.5">${u.name}</div>
+                          <div class="text-[10px] text-[#5D6E63]">${u.size}</div>
+                        </div>
+                        <div class="flex items-center justify-between mt-2">
+                          <span class="font-black text-xs">₹${u.price}</span>
+                          <button onclick="updateCartQty('${u.id}',1)" class="px-2.5 py-1 rounded-lg bg-white text-[#1E7A3E] text-[11px] font-extrabold shadow-2xs">+ Add</button>
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </div>
+            ` : ""}
+
+            <!-- 5. Coupons & Offers Drawer -->
+            <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
+              <div class="flex items-center justify-between">
+                <div class="text-xs font-extrabold">🏷️ Apply Promo Coupon</div>
+                ${totals.discount > 0 ? '<span class="text-xs font-extrabold text-[#1E7A3E]">Applied: -₹' + totals.discount + '</span>' : ""}
+              </div>
+              <div class="flex gap-2">
+                <input id="cartCouponInp" value="${state.appliedCoupon}" placeholder="Enter code (PETLOVE50 / PAWS100)"
+                  class="flex-1 px-3 py-2 rounded-xl bg-[#EDF2EC] text-xs font-extrabold uppercase outline-none" />
+                <button onclick="state.appliedCoupon=(document.getElementById('cartCouponInp').value||'').trim().toUpperCase();render();showToast('Coupon checked');"
+                  class="px-4 py-2 rounded-xl bg-[#18221D] text-white text-xs font-extrabold">Apply</button>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                ${state.coupons.filter(function(c) { return c.active; }).map(function(c) {
+                  return '<button onclick="state.appliedCoupon=\'' + c.code + '\';render();showToast(\'Applied ' + c.code + '\')" class="px-2.5 py-1 rounded-lg bg-[#E5F1E7] text-[#1E7A3E] text-[11px] font-extrabold">' + c.code + ' (₹' + c.discount + ' OFF on ₹' + c.minOrder + '+)</button>';
+                }).join("")}
+              </div>
+            </div>
+
+            <!-- 6. Delivery Partner Tip & Instructions -->
+            <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
+              <div>
+                <div class="text-xs font-extrabold">🛵 Tip Your Delivery Partner</div>
+                <div class="text-[11px] text-[#5D6E63]">100% of your tip goes directly to your rider</div>
+                <div class="flex flex-wrap gap-2 mt-2">
+                  ${[0, 20, 30, 50].map(function(amt) {
+                    var sel = state.tipAmount === amt;
+                    return '<button onclick="state.tipAmount=' + amt + ';render()" class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold border ' + (sel ? 'bg-[#1E7A3E] text-white border-[#1E7A3E]' : 'bg-[#EDF2EC] border-transparent') + '">' + (amt === 0 ? "No Tip" : "₹" + amt) + '</button>';
+                  }).join("")}
+                </div>
+              </div>
+              <div class="pt-2 border-t border-[#EDF2EC]">
+                <div class="text-xs font-extrabold mb-1.5">📋 Delivery Instructions</div>
+                <div class="flex flex-wrap gap-1.5">
+                  ${["Leave at door", "Avoid ringing bell", "Leave with guard", "Call on arrival"].map(function(ins) {
+                    var sel = state.deliveryInstruction === ins;
+                    return '<button onclick="state.deliveryInstruction=\'' + ins + '\';render()" class="px-3 py-1.5 rounded-xl text-[11px] font-bold border ' + (sel ? 'bg-[#18221D] text-white border-[#18221D]' : 'bg-[#EDF2EC] border-transparent') + '">' + ins + '</button>';
+                  }).join("")}
+                </div>
+              </div>
+              <div class="pt-2 border-t border-[#EDF2EC]">
+                <label class="flex items-center gap-2 text-xs font-extrabold cursor-pointer">
+                  <input type="checkbox" ${state.orderForOther ? "checked" : ""} onchange="state.orderForOther=this.checked;render()" />
+                  Ordering for someone else?
+                </label>
+                ${state.orderForOther ? `
+                  <div class="grid grid-cols-2 gap-2 mt-2">
+                    <input value="${state.receiverName}" oninput="state.receiverName=this.value" placeholder="Receiver Name" class="px-3 py-2 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                    <input value="${state.receiverPhone}" oninput="state.receiverPhone=this.value" placeholder="Receiver Phone" class="px-3 py-2 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                  </div>
+                ` : ""}
+              </div>
+            </div>
+
+            <!-- 7. Complete Bill Summary -->
+            <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2 text-xs">
+              <div class="font-extrabold text-sm mb-1">🧾 Bill Summary</div>
+              <div class="flex justify-between"><span class="text-[#5D6E63]">Item Total</span><span class="font-bold">₹${totals.itemTotal}</span></div>
+              <div class="flex justify-between"><span class="text-[#5D6E63]">Delivery Partner Fee</span><span class="font-bold ${totals.deliveryFee === 0 ? 'text-[#1E7A3E]' : ''}">${totals.deliveryFee === 0 ? "FREE" : "₹" + totals.deliveryFee}</span></div>
+              ${totals.discount > 0 ? '<div class="flex justify-between text-[#1E7A3E]"><span>Coupon Discount</span><span class="font-extrabold">-₹' + totals.discount + '</span></div>' : ""}
+              ${totals.tip > 0 ? '<div class="flex justify-between"><span class="text-[#5D6E63]">Rider Tip</span><span class="font-bold">₹' + totals.tip + '</span></div>' : ""}
+              <div class="flex justify-between pt-2 border-t border-[#D6E2D9] text-sm font-black">
+                <span>To Pay</span>
+                <span>₹${totals.grandTotal}</span>
+              </div>
+            </div>
+
+            <!-- 8. Saved Address & Click-to-Pay Footer -->
+            <div class="bg-white rounded-3xl p-4 border-2 border-[#1E7A3E] space-y-3 shadow-md">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-[10px] font-extrabold uppercase text-[#1E7A3E]">Delivering To</div>
+                  <div class="text-xs font-extrabold truncate">📍 ${state.customerAddress}</div>
+                </div>
+                <button onclick="state.modal='profile';render()" class="px-3 py-1.5 rounded-xl bg-[#EDF2EC] text-xs font-extrabold text-[#1E7A3E] shrink-0">${state.savedAddresses.length ? "Change" : "+ Add Address"}</button>
+              </div>
+              <div class="flex items-center justify-between gap-3 pt-2 border-t border-[#EDF2EC]">
+                <select onchange="state.paymentMode=this.value;render()" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-extrabold outline-none">
+                  ${["UPI at Doorstep", "Cash on Delivery", "Card on Delivery"].map(function(pm) {
+                    return '<option ' + (state.paymentMode === pm ? "selected" : "") + '>' + pm + '</option>';
+                  }).join("")}
+                </select>
+                <button onclick="placeExpressOrder()" class="flex-1 py-3.5 px-5 rounded-2xl bg-[#1E7A3E] text-white font-extrabold text-sm shadow-sm active:scale-95">
+                  Click to Pay ₹${totals.grandTotal} →
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (state.expressTab === "store") {
+        var myRecentOrders = state.orders.filter(function(o) {
+          return state.customerLoggedIn ? o.customerPhone === state.customerPhone : o.customerPhone === "guest";
+        });
+        return `
+          <div class="space-y-4">
+            <div class="bg-[#18221D] text-white rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <span class="px-2.5 py-0.5 rounded-full bg-[#1E7A3E] text-[10px] font-extrabold uppercase">Active Micro-Hub • ${hub.eta} SLA</span>
+                <h2 class="font-oswald text-2xl font-bold mt-1.5">${hub.name}</h2>
+                <p class="text-xs text-white/75 mt-1">📍 ${hub.address}</p>
+              </div>
+              <div class="flex flex-wrap gap-2 shrink-0">
+                <a href="https://wa.me/${hub.phone}" target="_blank" class="px-4 py-2.5 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">💬 WhatsApp Hub</a>
+                <button onclick="state.modal='pincode';render()" class="px-4 py-2.5 rounded-2xl bg-white/15 text-white text-xs font-extrabold">Switch Pincode</button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+              ${state.hubs.map(function(h) {
+                var isCur = h.id === hub.id;
+                return `
+                  <div onclick="applyPincode('${h.pincode}')" class="p-4 rounded-3xl border-2 cursor-pointer transition ${isCur ? 'bg-[#E5F1E7]/70 border-[#1E7A3E]' : 'bg-white border-[#D6E2D9]'}">
+                    <div class="flex items-center justify-between">
+                      <span class="px-2 py-0.5 rounded-full bg-white text-[10px] font-extrabold text-[#1E7A3E]">⚡ ${h.eta}</span>
+                      <span class="text-xs font-black">${h.pincode}</span>
+                    </div>
+                    <div class="font-extrabold text-sm mt-2">${h.name}</div>
+                    <div class="text-xs text-[#5D6E63] mt-0.5">${h.address}</div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+
+            ${myRecentOrders.length ? `
+              <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
+                <div class="font-extrabold text-sm">📦 Your Recent Express Orders (${myRecentOrders.length})</div>
+                ${myRecentOrders.map(function(o) {
+                  return `
+                    <div class="p-3 rounded-2xl bg-[#EDF2EC] flex items-center justify-between text-xs">
+                      <div>
+                        <div class="font-black">${o.id} • ₹${o.total}</div>
+                        <div class="text-[#5D6E63]">${o.items.map(function(i) { return i.name + " ×" + i.qty; }).join(", ")}</div>
+                      </div>
+                      <span class="px-2.5 py-1 rounded-full bg-[#E5F1E7] text-[#1E7A3E] font-extrabold">${o.status}</span>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            ` : ""}
+          </div>
+        `;
+      }
+
       return `
         <div class="space-y-4">
           <div class="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
