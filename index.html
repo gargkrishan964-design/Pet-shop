@@ -50,8 +50,9 @@
       }
     };
 
-    // Firebase Firestore REST / SDK-free Cloud Sync Bridge for project "the-pet-care"
+    // Firebase Firestore Cloud Sync Bridge for project "the-pet-care"
     var FIRESTORE_PROJECT = "the-pet-care";
+    var FIREBASE_API_KEY = "AIzaSyChBQksr-DNOLJg1eDf_hkAD4oZz-AU-oc";
     var FIRESTORE_BASE = "https://firestore.googleapis.com/v1/projects/" + FIRESTORE_PROJECT + "/databases/(default)/documents";
 
     function toFirestoreFields(obj) {
@@ -70,7 +71,7 @@
     function syncDoc(colName, docId, payload) {
       if (!docId || typeof fetch !== "function") return;
       try {
-        fetch(FIRESTORE_BASE + "/" + colName + "/" + encodeURIComponent(String(docId)), {
+        fetch(FIRESTORE_BASE + "/" + colName + "/" + encodeURIComponent(String(docId)) + "?key=" + encodeURIComponent(FIREBASE_API_KEY), {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(toFirestoreFields(payload))
@@ -80,9 +81,20 @@
       } catch (e) {}
     }
 
+    function deleteDoc(colName, docId) {
+      if (!docId || typeof fetch !== "function") return;
+      try {
+        fetch(FIRESTORE_BASE + "/" + colName + "/" + encodeURIComponent(String(docId)) + "?key=" + encodeURIComponent(FIREBASE_API_KEY), {
+          method: "DELETE"
+        }).then(function(res) {
+          if (res && res.ok) state.firestoreConnected = true;
+        }).catch(function() {});
+      } catch (e) {}
+    }
+
     function fetchCloudCollection(colName, cb) {
       if (typeof fetch !== "function") return;
-      fetch(FIRESTORE_BASE + "/" + colName)
+      fetch(FIRESTORE_BASE + "/" + colName + "?pageSize=300&key=" + encodeURIComponent(FIREBASE_API_KEY), { cache: "no-store" })
         .then(function(res) { return res.ok ? res.json() : null; })
         .then(function(json) {
           if (json && Array.isArray(json.documents)) {
@@ -97,7 +109,7 @@
     function hydrateCloudSessionOnBoot() {
       // 1. Auto-restore logged-in customer profile, saved addresses & Pet IDs from Firestore
       if (state.customerLoggedIn && state.customerPhone && typeof fetch === "function") {
-        fetch(FIRESTORE_BASE + "/customers/" + encodeURIComponent(state.customerPhone))
+        fetch(FIRESTORE_BASE + "/customers/" + encodeURIComponent(state.customerPhone) + "?key=" + encodeURIComponent(FIREBASE_API_KEY), { cache: "no-store" })
           .then(function(res) { return res.ok ? res.json() : null; })
           .then(function(docJson) {
             var cloudRec = parseFirestoreDocFields(docJson);
@@ -142,10 +154,11 @@
       fetchCloudCollection("poolers", function(docs) { if (docs.length) { state.poolers = docs; render(); } });
       fetchCloudCollection("services", function(docs) { if (docs.length) { state.services = docs; render(); } });
       fetchCloudCollection("products", function(docs) { if (docs.length) { state.products = docs; render(); } });
+      fetchCloudCollection("coupons", function(docs) { if (docs.length) { state.coupons = docs; render(); } });
     }
 
     // =========================================================
-    // 1. DEFAULT SEED DATA (10 CATEGORIES, MULTI-HUB, 3-VERTICAL)
+    // 1. DEFAULT SEED DATA (13 CATEGORIES, MULTI-HUB, 3-VERTICAL)
     // =========================================================
     var DEFAULT_PINCODES = [
       {
@@ -429,6 +442,7 @@
       storeMode: "care",
       careTab: "pooling",
       expressTab: "shop",
+      catGroupFilter: "All",
       poolingType: "hub",
       selectedPoolerId: "pooler_1",
       poolingNights: 2,
@@ -459,6 +473,9 @@
       headerTapTimer: null,
       staffRole: null,
       staffEntityId: null,
+      qcVendorTab: "orders",
+      qcSalesMonth: "ALL",
+      qcProdSearch: "",
       adminVertical: "care",
       adminQcSubTab: "orders",
       adminCareSubTab: "bookings",
@@ -511,11 +528,6 @@
       state.localAccounts[state.customerPhone] = updated;
       safeStorage.setItem("tps_local_accounts", JSON.stringify(state.localAccounts));
       syncDoc("customers", state.customerPhone, updated);
-    }
-
-    function isPetPoolingCleared(pet) {
-      if (!pet || !pet.vaccines) return false;
-      return Boolean(pet.vaccines.rabies && pet.vaccines.dhppi && pet.vaccines.kennelCough);
     }
 
     function getCartTotals() {
@@ -630,7 +642,6 @@
             render();
             return;
           }
-          // Fresh new account starts with clean empty addresses & pets
           state.customerName = name;
           state.customerPhone = phone;
           state.customerLoggedIn = true;
@@ -667,7 +678,7 @@
 
       var localHit = state.localAccounts[phone] || null;
       if (typeof fetch === "function") {
-        fetch(FIRESTORE_BASE + "/customers/" + encodeURIComponent(phone))
+        fetch(FIRESTORE_BASE + "/customers/" + encodeURIComponent(phone) + "?key=" + encodeURIComponent(FIREBASE_API_KEY), { cache: "no-store" })
           .then(function(res) { return res.ok ? res.json() : null; })
           .then(function(docJson) {
             var cloudRec = parseFirestoreDocFields(docJson);
@@ -1122,6 +1133,7 @@
 
     window.deleteCatalogItem = function(itemId) {
       state.products = state.products.filter(function(p) { return p.id !== itemId; });
+      deleteDoc("products", itemId);
       render();
       showToast("Catalog item deleted");
     };
@@ -1168,6 +1180,7 @@
       state.services = state.services.filter(function(s) { return s.id !== srvId; });
       if (state.selectedServiceId === srvId) state.selectedServiceId = state.services[0].id;
       safeStorage.setItem("tps_services", JSON.stringify(state.services));
+      deleteDoc("services", srvId);
       render();
       showToast("Service removed");
     };
@@ -1204,8 +1217,9 @@
         existingPin.qcHubId = hubId;
         existingPin.areaName = area;
         existingPin.active = true;
+        syncDoc("pincodes", pincode, existingPin);
       } else {
-        state.pincodes.push({
+        var newPinObj = {
           pincode: pincode,
           areaName: area,
           qcHubId: hubId,
@@ -1213,7 +1227,9 @@
           careVendorId: "own_hub",
           breedVendorId: "own_hub",
           active: true
-        });
+        };
+        state.pincodes.push(newPinObj);
+        syncDoc("pincodes", pincode, newPinObj);
       }
       syncDoc("hubs", hubId, newHub);
       state.modal = null;
@@ -1245,11 +1261,13 @@
       var c = state.coupons.find(function(x) { return x.code === code; });
       if (!c) return;
       c.active = !c.active;
+      syncDoc("coupons", c.code, c);
       render();
     };
 
     window.deleteCouponAdmin = function(code) {
       state.coupons = state.coupons.filter(function(x) { return x.code !== code; });
+      deleteDoc("coupons", code);
       render();
       showToast("Coupon deleted");
     };
@@ -1308,6 +1326,7 @@
       state.poolers = state.poolers.filter(function(p) { return p.id !== poolerId; });
       if (state.selectedPoolerId === poolerId) state.selectedPoolerId = state.poolers[0].id;
       safeStorage.setItem("tps_poolers", JSON.stringify(state.poolers));
+      deleteDoc("poolers", poolerId);
       render();
       showToast("Community Pooler removed");
     };
@@ -1784,7 +1803,6 @@
 
         return `
           <div class="space-y-4">
-            <!-- Hero Header & Aisle Filter Pills -->
             <div class="bg-white rounded-3xl p-4 sm:p-5 border border-[#D6E2D9] space-y-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -1805,7 +1823,6 @@
               </div>
             </div>
 
-            <!-- Rich Visual Category Grid -->
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
               ${visibleCats.map(function(c) {
                 var meta = catMeta[c.name] || { group: "Essentials", tagline: "Curated hub supplies", accent: "from-emerald-50 to-green-100/70" };
@@ -1885,7 +1902,6 @@
 
         return `
           <div class="max-w-3xl mx-auto space-y-3.5 pb-6">
-            <!-- 1. Top Savings Pill -->
             ${totals.totalSaved > 0 ? `
               <div class="px-4 py-2.5 rounded-2xl bg-[#E5F1E7] border border-[#1E7A3E]/25 flex items-center justify-between text-xs font-extrabold text-[#1E7A3E]">
                 <span>🎉 Yay! You saved ₹${totals.totalSaved} on this order</span>
@@ -1893,7 +1909,6 @@
               </div>
             ` : ""}
 
-            <!-- 2. Dual-Tier Free Delivery & Free Gift Progress Bar -->
             <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
               <div class="flex items-center justify-between text-xs font-extrabold">
                 <span>${totals.freeDelivery ? "✅ Free Delivery Unlocked!" : "🚚 Add ₹" + (499 - totals.itemTotal) + " more for FREE Delivery"}</span>
@@ -1909,7 +1924,6 @@
               </div>
             </div>
 
-            <!-- 3. Rapid 15-Min SLA Basket -->
             <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
               <div class="flex items-center justify-between pb-2.5 border-b border-[#EDF2EC]">
                 <div class="flex items-center gap-2.5">
@@ -1947,7 +1961,6 @@
               </div>
             </div>
 
-            <!-- 4. You Might Also Like (Impulse Strip) -->
             ${upsells.length ? `
               <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
                 <div class="text-xs font-extrabold uppercase text-[#5D6E63]">You Might Also Like</div>
@@ -1971,7 +1984,6 @@
               </div>
             ` : ""}
 
-            <!-- 5. Coupons & Offers Drawer -->
             <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
               <div class="flex items-center justify-between">
                 <div class="text-xs font-extrabold">🏷️ Apply Promo Coupon</div>
@@ -1990,7 +2002,6 @@
               </div>
             </div>
 
-            <!-- 6. Delivery Partner Tip & Instructions -->
             <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
               <div>
                 <div class="text-xs font-extrabold">🛵 Tip Your Delivery Partner</div>
@@ -2025,7 +2036,6 @@
               </div>
             </div>
 
-            <!-- 7. Complete Bill Summary -->
             <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2 text-xs">
               <div class="font-extrabold text-sm mb-1">🧾 Bill Summary</div>
               <div class="flex justify-between"><span class="text-[#5D6E63]">Item Total</span><span class="font-bold">₹${totals.itemTotal}</span></div>
@@ -2038,7 +2048,6 @@
               </div>
             </div>
 
-            <!-- 8. Saved Address & Click-to-Pay Footer -->
             <div class="bg-white rounded-3xl p-4 border-2 border-[#1E7A3E] space-y-3 shadow-md">
               <div class="flex items-center justify-between gap-2">
                 <div class="min-w-0">
@@ -2200,7 +2209,6 @@
 
       var liveBreeds = state.products.filter(function(p) { return p.isPet; });
 
-      // Ensure every Quick Commerce Hub's pincode is automatically synced into Pet Care Pincode Routing
       var syncedPincodes = state.pincodes.slice();
       state.hubs.forEach(function(h) {
         if (!syncedPincodes.find(function(p) { return p.pincode === h.pincode; })) {
@@ -2237,7 +2245,6 @@
 
           <main class="max-w-6xl w-full mx-auto p-4 space-y-4 flex-1">
             ${isAdmin ? `
-              <!-- Primary Vertical Switcher -->
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex gap-2">
                   <button onclick="state.adminVertical='care';render()"
@@ -2251,7 +2258,6 @@
                 </div>
               </div>
 
-              <!-- Sub-Tabs for 100% Granular Control -->
               ${state.adminVertical === "care" ? `
                 <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
                   ${[
@@ -2276,11 +2282,6 @@
                   }).join("")}
                 </div>
               `}
-            ` : isQcVendor ? `
-              <div class="flex justify-between items-center bg-white p-3.5 rounded-2xl border border-[#D6E2D9]">
-                <div class="text-xs font-extrabold text-[#5D6E63]">Area Isolation Active: Pincode ${myHub ? myHub.pincode : ""} • ${qcCatalog.length} Hub Products</div>
-                <button onclick="state.editingItemId=null;state.modal='add_product';render()" class="px-4 py-2 rounded-xl bg-[#1E7A3E] text-white text-xs font-extrabold">+ Add Hub Product</button>
-              </div>
             ` : ""}
 
             <!-- CARE SUB-TAB: PINCODE ROUTING -->
@@ -2297,7 +2298,6 @@
                   </div>
                 </div>
 
-                <!-- Registered Pet Care Vendors Strip (with Portal PIN for Super Admin) -->
                 <div class="flex gap-2 overflow-x-auto no-scrollbar pb-1">
                   ${state.careVendors.map(function(v) {
                     return '<div class="px-3.5 py-2 rounded-2xl bg-[#E5F1E7] border border-[#1E7A3E]/25 text-xs shrink-0"><div class="flex items-center justify-between gap-2"><span class="font-black text-[#1E7A3E]">🤝 ' + v.name + '</span><span class="px-2 py-0.5 rounded-md bg-white text-[#18221D] text-[10px] font-black">Portal PIN: ' + v.pin + '</span></div><div class="text-[10.5px] text-[#5D6E63] mt-0.5">' + v.specialty + ' • Zones: ' + (v.areas || []).join(", ") + '</div></div>';
@@ -2492,8 +2492,8 @@
               </div>
             ` : ""}
 
-            <!-- QC SUB-TAB (OR QC VENDOR): PRODUCTS CATALOG MANAGER -->
-            ${((isAdmin && state.adminVertical === "qc" && state.adminQcSubTab === "products") || isQcVendor) ? `
+            <!-- QC SUB-TAB (ADMIN): PRODUCTS CATALOG MANAGER -->
+            ${(isAdmin && state.adminVertical === "qc" && state.adminQcSubTab === "products") ? `
               <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
                 <div class="flex items-center justify-between">
                   <div>
@@ -2524,6 +2524,271 @@
                 </div>
               </div>
             ` : ""}
+
+            <!-- DEDICATED QUICK COMMERCE VENDOR WORKSPACE (3 TABS: ORDER HISTORY, MONTHLY SALES, ADD PRODUCTS) -->
+            ${isQcVendor ? (function() {
+              var activeTab = state.qcVendorTab || "orders";
+              var deliveredOrders = scopedOrders.filter(function(o) { return o.status === "Delivered"; });
+              var liveOrders = scopedOrders.filter(function(o) { return o.status !== "Delivered"; });
+
+              var nowD = new Date();
+              var curYm = nowD.getFullYear() + "-" + String(nowD.getMonth() + 1).padStart(2, "0");
+              var monthSet = {};
+              monthSet[curYm] = true;
+              scopedOrders.forEach(function(o) {
+                var ym = String(o.createdAtISO || "").slice(0, 7);
+                if (ym && ym.length === 7) monthSet[ym] = true;
+              });
+              var monthKeys = Object.keys(monthSet).sort().reverse();
+              var selectedYm = state.qcSalesMonth || "ALL";
+
+              var salesOrders = scopedOrders.filter(function(o) {
+                if (o.status === "Cancelled") return false;
+                if (selectedYm === "ALL") return true;
+                return String(o.createdAtISO || "").slice(0, 7) === selectedYm;
+              });
+              var totalRevenue = salesOrders.reduce(function(sum, o) { return sum + (Number(o.total) || 0); }, 0);
+              var deliveredRev = salesOrders.filter(function(o) { return o.status === "Delivered"; }).reduce(function(sum, o) { return sum + (Number(o.total) || 0); }, 0);
+              var avgOrderVal = salesOrders.length ? Math.round(totalRevenue / salesOrders.length) : 0;
+
+              var itemTally = {};
+              salesOrders.forEach(function(o) {
+                (o.items || []).forEach(function(it) {
+                  var key = it.name || "Item";
+                  if (!itemTally[key]) itemTally[key] = { name: key, qty: 0, rev: 0 };
+                  itemTally[key].qty += Number(it.qty) || 1;
+                  itemTally[key].rev += (Number(it.price) || 0) * (Number(it.qty) || 1);
+                });
+              });
+              var topSoldList = Object.values(itemTally).sort(function(a, b) { return b.rev - a.rev; });
+
+              var monthlyRows = monthKeys.map(function(ym) {
+                var mOrds = scopedOrders.filter(function(o) { return String(o.createdAtISO || "").slice(0, 7) === ym && o.status !== "Cancelled"; });
+                var mRev = mOrds.reduce(function(s, o) { return s + (Number(o.total) || 0); }, 0);
+                var mDel = mOrds.filter(function(o) { return o.status === "Delivered"; }).length;
+                var parts = ym.split("-");
+                var label = new Date(Number(parts[0]), Number(parts[1]) - 1, 1).toLocaleString("en-IN", { month: "long", year: "numeric" });
+                return { ym: ym, label: label, count: mOrds.length, delivered: mDel, rev: mRev };
+              });
+
+              var prodQ = (state.qcProdSearch || "").trim().toLowerCase();
+              var filteredHubProds = qcCatalog.filter(function(p) {
+                return !prodQ || p.name.toLowerCase().includes(prodQ) || p.category.toLowerCase().includes(prodQ);
+              });
+
+              return `
+                <div class="bg-white rounded-3xl p-4 sm:p-5 border border-[#D6E2D9] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div class="flex items-center gap-2">
+                      <span class="px-2.5 py-0.5 rounded-full bg-[#E5F1E7] text-[#1E7A3E] text-[10.5px] font-extrabold uppercase">⚡ Express Hub Partner</span>
+                      <span class="text-xs font-bold text-[#5D6E63]">📍 Pincode ${myHub ? myHub.pincode : ""} • SLA ${myHub ? myHub.eta : "15 Mins"}</span>
+                    </div>
+                    <h2 class="font-oswald text-xl sm:text-2xl font-bold mt-1">${myHub ? myHub.name : "HUB PARTNER PORTAL"}</h2>
+                  </div>
+                  <button onclick="state.editingItemId=null;state.modal='add_product';render()"
+                    class="px-4 py-2.5 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold shadow-xs shrink-0">
+                    + Add Hub Product
+                  </button>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2 p-1.5 rounded-2xl bg-white border border-[#D6E2D9]">
+                  <button onclick="state.qcVendorTab='orders';render()"
+                    class="py-2.5 px-3 rounded-xl text-xs font-extrabold transition ${activeTab === 'orders' ? 'bg-[#18221D] text-white shadow-xs' : 'text-[#5D6E63] hover:text-[#18221D]'}">
+                    📦 Order History (${scopedOrders.length})
+                  </button>
+                  <button onclick="state.qcVendorTab='sales';render()"
+                    class="py-2.5 px-3 rounded-xl text-xs font-extrabold transition ${activeTab === 'sales' ? 'bg-[#18221D] text-white shadow-xs' : 'text-[#5D6E63] hover:text-[#18221D]'}">
+                    📊 Monthly Sales
+                  </button>
+                  <button onclick="state.qcVendorTab='products';render()"
+                    class="py-2.5 px-3 rounded-xl text-xs font-extrabold transition ${activeTab === 'products' ? 'bg-[#18221D] text-white shadow-xs' : 'text-[#5D6E63] hover:text-[#18221D]'}">
+                    🛍️ Add Products (${qcCatalog.length})
+                  </button>
+                </div>
+
+                ${activeTab === "orders" ? `
+                  <div class="space-y-4">
+                    <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
+                      <div class="flex items-center justify-between">
+                        <div>
+                          <div class="font-extrabold text-sm">🛵 Live Dispatch Queue (${liveOrders.length})</div>
+                          <div class="text-[11px] text-[#5D6E63]">Orders currently pending or out for 15-min delivery</div>
+                        </div>
+                        <span class="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-extrabold">${liveOrders.length} Active</span>
+                      </div>
+                      ${liveOrders.length ? liveOrders.map(function(o) {
+                        var dt = o.createdAtISO ? new Date(o.createdAtISO).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Today";
+                        return `
+                          <div class="p-3.5 rounded-2xl bg-[#EDF2EC] border border-[#D6E2D9] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                            <div class="space-y-1">
+                              <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-black text-sm">${o.id}</span>
+                                <span class="px-2 py-0.5 rounded-md bg-white text-[#5D6E63] text-[10.5px] font-bold">${dt}</span>
+                                <span class="px-2 py-0.5 rounded-md bg-[#E5F1E7] text-[#1E7A3E] text-[10.5px] font-extrabold">${o.paymentMode || "UPI"}</span>
+                              </div>
+                              <div class="font-bold text-[#18221D]">${o.items.map(function(i) { return i.name + " ×" + i.qty; }).join(", ")}</div>
+                              <div class="text-[#5D6E63]">👤 ${o.customerName} (${o.customerPhone}) • 📍 ${o.address}</div>
+                            </div>
+                            <div class="flex items-center justify-between sm:justify-end gap-2.5 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#D6E2D9]">
+                              <span class="font-black text-base text-[#1E7A3E]">₹${o.total}</span>
+                              <select onchange="updateOrderStatus('${o.id}',this.value)" class="px-3 py-2 rounded-xl bg-white border border-[#D6E2D9] font-extrabold outline-none">
+                                ${["Pending", "Out for Delivery", "Delivered"].map(function(st) { return '<option ' + (o.status === st ? "selected" : "") + '>' + st + '</option>'; }).join("")}
+                              </select>
+                            </div>
+                          </div>
+                        `;
+                      }).join("") : '<div class="p-5 rounded-2xl bg-[#EDF2EC] text-center text-xs text-[#5D6E63]">No pending orders right now. New customer orders appear automatically!</div>'}
+                    </div>
+
+                    <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3">
+                      <div class="flex items-center justify-between">
+                        <div>
+                          <div class="font-extrabold text-sm">✅ Completed Order History (${deliveredOrders.length})</div>
+                          <div class="text-[11px] text-[#5D6E63]">All delivered Express Store orders from ${myHub ? myHub.name : "your hub"}</div>
+                        </div>
+                      </div>
+                      ${deliveredOrders.length ? deliveredOrders.map(function(o) {
+                        var dt = o.createdAtISO ? new Date(o.createdAtISO).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+                        return `
+                          <div class="p-3.5 rounded-2xl bg-[#EDF2EC]/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                            <div class="space-y-0.5">
+                              <div class="flex items-center gap-2">
+                                <span class="font-black">${o.id}</span>
+                                <span class="text-[11px] text-[#5D6E63]">${dt}</span>
+                              </div>
+                              <div class="text-[#18221D] font-semibold">${o.items.map(function(i) { return i.name + " ×" + i.qty; }).join(", ")}</div>
+                              <div class="text-[11px] text-[#5D6E63]">👤 ${o.customerName} (${o.customerPhone})</div>
+                            </div>
+                            <div class="flex items-center gap-2 shrink-0">
+                              <span class="font-black text-sm">₹${o.total}</span>
+                              <span class="px-2.5 py-1 rounded-full bg-[#E5F1E7] text-[#1E7A3E] text-[10.5px] font-extrabold">Delivered ✓</span>
+                            </div>
+                          </div>
+                        `;
+                      }).join("") : '<div class="p-5 rounded-2xl bg-[#EDF2EC] text-center text-xs text-[#5D6E63]">No delivered orders recorded yet.</div>'}
+                    </div>
+                  </div>
+                ` : activeTab === "sales" ? `
+                  <div class="space-y-4">
+                    <div class="bg-white rounded-3xl p-4 sm:p-5 border border-[#D6E2D9] space-y-4">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div class="font-extrabold text-sm">📊 Monthly Sales & Revenue Ledger</div>
+                          <div class="text-[11px] text-[#5D6E63]">Track all-time & month-by-month Express Hub earnings</div>
+                        </div>
+                        <select onchange="state.qcSalesMonth=this.value;render()" class="px-3.5 py-2 rounded-xl bg-[#EDF2EC] text-xs font-extrabold outline-none">
+                          <option value="ALL" ${selectedYm === "ALL" ? "selected" : ""}>All Months (Cumulative)</option>
+                          ${monthlyRows.map(function(m) {
+                            return '<option value="' + m.ym + '" ' + (selectedYm === m.ym ? "selected" : "") + '>' + m.label + '</option>';
+                          }).join("")}
+                        </select>
+                      </div>
+
+                      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div class="p-3.5 rounded-2xl bg-[#E5F1E7] border border-[#1E7A3E]/20">
+                          <div class="text-[11px] font-bold text-[#5D6E63]">Total Sales</div>
+                          <div class="text-xl font-black text-[#1E7A3E] mt-0.5">₹${totalRevenue.toLocaleString()}</div>
+                        </div>
+                        <div class="p-3.5 rounded-2xl bg-[#EDF2EC]">
+                          <div class="text-[11px] font-bold text-[#5D6E63]">Settled (Delivered)</div>
+                          <div class="text-xl font-black text-[#18221D] mt-0.5">₹${deliveredRev.toLocaleString()}</div>
+                        </div>
+                        <div class="p-3.5 rounded-2xl bg-[#EDF2EC]">
+                          <div class="text-[11px] font-bold text-[#5D6E63]">Total Orders</div>
+                          <div class="text-xl font-black text-[#18221D] mt-0.5">${salesOrders.length}</div>
+                        </div>
+                        <div class="p-3.5 rounded-2xl bg-[#EDF2EC]">
+                          <div class="text-[11px] font-bold text-[#5D6E63]">Avg. Order Value</div>
+                          <div class="text-xl font-black text-[#18221D] mt-0.5">₹${avgOrderVal.toLocaleString()}</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
+                      <div class="font-extrabold text-sm">🗓️ Month-Wise Sales Breakdown</div>
+                      <div class="space-y-2">
+                        ${monthlyRows.map(function(m) {
+                          var isSel = selectedYm === m.ym;
+                          return `
+                            <div onclick="state.qcSalesMonth='${m.ym}';render()"
+                              class="p-3.5 rounded-2xl border cursor-pointer transition flex items-center justify-between text-xs ${isSel ? 'bg-[#E5F1E7]/70 border-[#1E7A3E]' : 'bg-[#EDF2EC] border-transparent'}">
+                              <div>
+                                <div class="font-black text-sm">${m.label}</div>
+                                <div class="text-[#5D6E63]">${m.count} Total Orders • ${m.delivered} Delivered</div>
+                              </div>
+                              <div class="text-right">
+                                <div class="font-black text-base text-[#1E7A3E]">₹${m.rev.toLocaleString()}</div>
+                                <div class="text-[10.5px] font-bold text-[#5D6E63]">Tap to filter ›</div>
+                              </div>
+                            </div>
+                          `;
+                        }).join("")}
+                      </div>
+                    </div>
+
+                    <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
+                      <div class="font-extrabold text-sm">🏆 Top-Selling Items (${selectedYm === "ALL" ? "All Months" : selectedYm})</div>
+                      ${topSoldList.length ? `
+                        <div class="space-y-2">
+                          ${topSoldList.map(function(it, idx) {
+                            return `
+                              <div class="p-3 rounded-2xl bg-[#EDF2EC] flex items-center justify-between text-xs">
+                                <div class="flex items-center gap-2.5 min-w-0">
+                                  <span class="w-6 h-6 rounded-lg bg-white font-black flex items-center justify-center shrink-0">#${idx + 1}</span>
+                                  <span class="font-bold truncate">${it.name}</span>
+                                </div>
+                                <div class="flex items-center gap-3 shrink-0">
+                                  <span class="px-2 py-0.5 rounded-md bg-white font-extrabold text-[#5D6E63]">${it.qty} sold</span>
+                                  <span class="font-black text-[#1E7A3E]">₹${it.rev.toLocaleString()}</span>
+                                </div>
+                              </div>
+                            `;
+                          }).join("")}
+                        </div>
+                      ` : '<div class="p-4 rounded-2xl bg-[#EDF2EC] text-center text-xs text-[#5D6E63]">No item sales recorded in this period yet.</div>'}
+                    </div>
+                  </div>
+                ` : `
+                  <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-3.5">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div>
+                        <div class="font-extrabold text-sm">🛍️ Hub Inventory & Products (${filteredHubProds.length})</div>
+                        <div class="text-[11px] text-[#5D6E63]">Add new items, update prices/sizes, or remove out-of-stock SKUs</div>
+                      </div>
+                      <button onclick="state.editingItemId=null;state.modal='add_product';render()"
+                        class="px-4 py-2.5 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold shrink-0">
+                        + Add New Product
+                      </button>
+                    </div>
+
+                    <input type="text" value="${state.qcProdSearch || ""}" oninput="state.qcProdSearch=this.value;render()"
+                      placeholder="Search your hub catalog by product name or category..."
+                      class="w-full px-3.5 py-2.5 rounded-2xl bg-[#EDF2EC] text-xs font-semibold outline-none" />
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      ${filteredHubProds.map(function(p) {
+                        return `
+                          <div class="p-3 rounded-2xl bg-[#EDF2EC] flex items-center justify-between gap-2.5 text-xs">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                              <img src="${p.image}" class="w-12 h-12 rounded-xl object-cover shrink-0 bg-white" />
+                              <div class="min-w-0">
+                                <div class="font-black truncate">${p.name}</div>
+                                <div class="text-[#5D6E63]">₹${p.price} <span class="line-through text-[10px]">₹${p.mrp}</span> • ${p.size}</div>
+                                <div class="text-[10.5px] font-bold text-[#1E7A3E]">${p.category}</div>
+                              </div>
+                            </div>
+                            <div class="flex gap-1.5 shrink-0">
+                              <button onclick="state.editingItemId='${p.id}';state.modal='add_product';render()" class="px-3 py-1.5 rounded-xl bg-white text-[#1E7A3E] font-extrabold shadow-2xs">Edit</button>
+                              <button onclick="deleteCatalogItem('${p.id}')" class="px-3 py-1.5 rounded-xl bg-white text-rose-600 font-extrabold shadow-2xs">Del</button>
+                            </div>
+                          </div>
+                        `;
+                      }).join("")}
+                    </div>
+                  </div>
+                `}
+              `;
+            })() : ""}
 
             <!-- QC SUB-TAB: COUPONS MANAGER -->
             ${isAdmin && state.adminVertical === "qc" && state.adminQcSubTab === "coupons" ? `
@@ -2578,8 +2843,8 @@
               </div>
             ` : ""}
 
-            <!-- Express Orders Queue -->
-            ${((!isAdmin && scopedOrders.length) || (isAdmin && state.adminVertical === "qc" && state.adminQcSubTab === "orders")) ? `
+            <!-- Express Orders Queue (Admin) -->
+            ${(isAdmin && state.adminVertical === "qc" && state.adminQcSubTab === "orders") ? `
               <div class="bg-white rounded-3xl p-4 border border-[#D6E2D9] space-y-2.5">
                 <div class="font-extrabold text-sm">⚡ Express Store Orders (${scopedOrders.length})</div>
                 ${scopedOrders.map(function(o) {
@@ -2659,7 +2924,6 @@
               </div>
 
               ${!state.customerLoggedIn ? `
-                <!-- Optional Mobile + Password Cloud Account Sync Card -->
                 <div class="p-4 rounded-2xl bg-[#EDF2EC] border border-[#D6E2D9] space-y-2.5">
                   <div class="flex items-center justify-between">
                     <div>
@@ -2733,7 +2997,6 @@
                 </div>
               </div>
 
-              <!-- Order & Booking History (Quick Commerce + Pet Care) -->
               <div class="pt-2 border-t border-[#D6E2D9] space-y-2.5">
                 <div class="flex items-center justify-between">
                   <div class="text-xs font-extrabold uppercase text-[#18221D]">My Order & Booking History</div>
@@ -2982,6 +3245,32 @@
         return;
       }
 
+      if (state.modal === "add_pooler") {
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4" onclick="if(event.target===this){state.modal=null;render();}">
+            <div class="w-full max-w-md bg-white rounded-3xl p-5 space-y-3 max-h-[90vh] overflow-y-auto">
+              <div class="flex items-center justify-between">
+                <h3 class="font-oswald text-lg font-bold">🏡 ADD COMMUNITY POOLER HOST</h3>
+                <button onclick="state.modal=null;render()" class="w-8 h-8 rounded-full bg-[#EDF2EC] text-xs font-bold">✕</button>
+              </div>
+              <input id="plNameInp" placeholder="Host & Pet Home Name (e.g. Aarav & Rocky's Villa)" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              <div class="grid grid-cols-2 gap-2">
+                <input id="plAreaInp" placeholder="Neighborhood Area" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+                <input id="plPriceInp" type="number" value="499" placeholder="Tariff ₹ / night" class="px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              </div>
+              <input id="plUspInp" placeholder="Unique USP Badge (e.g. Private Terrace & AC Room)" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs font-bold outline-none" />
+              <input id="plTaglineInp" placeholder="Short USP Tagline" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs outline-none" />
+              <input id="plPerksInp" placeholder="Perks (comma separated)" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs outline-none" />
+              <textarea id="plOfferingsInp" rows="2" placeholder="Detailed offerings (one per line)..."></textarea>
+              <input id="plHomePhotoInp" placeholder="Home Photo URL (optional)" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs outline-none" />
+              <input id="plHostPhotoInp" placeholder="Host Photo URL (optional)" class="w-full px-3 py-2.5 rounded-xl bg-[#EDF2EC] text-xs outline-none" />
+              <button onclick="addCommunityPooler()" class="w-full py-3 rounded-2xl bg-[#1E7A3E] text-white text-xs font-extrabold">Publish Community Pooler</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
       if (state.modal === "provider_detail") {
         var hub = getActiveHub();
         var isHub = state.modalProviderId === "hub";
@@ -3014,7 +3303,6 @@
         root.innerHTML = `
           <div class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onclick="if(event.target===this){state.modal=null;render();}">
             <div class="w-full max-w-xl bg-white rounded-3xl p-5 border border-[#D6E2D9] shadow-2xl max-h-[90vh] overflow-y-auto space-y-4">
-              <!-- Header -->
               <div class="flex items-start justify-between gap-3">
                 <div class="flex items-center gap-3">
                   <img src="${pl.hostPhoto}" class="w-12 h-12 rounded-2xl object-cover border-2 border-[#1E7A3E]" />
@@ -3029,21 +3317,18 @@
                 <button onclick="state.modal=null;render()" class="w-8 h-8 rounded-full bg-[#EDF2EC] text-xs font-bold shrink-0">✕</button>
               </div>
 
-              <!-- Unique USP Highlight Banner -->
               <div class="p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
                 <div class="text-[11px] font-black uppercase text-amber-900">✨ Unique Selling Proposition (USP)</div>
                 <div class="font-extrabold text-sm text-[#18221D] mt-0.5">${pl.uspBadge}</div>
                 <p class="text-xs text-[#5D6E63] mt-1">${pl.uspTagline}</p>
               </div>
 
-              <!-- Home / Facility Photo Strip -->
               <div class="flex gap-2.5 overflow-x-auto no-scrollbar">
                 ${pl.gallery.map(function(imgUrl) {
                   return '<img src="' + imgUrl + '" class="w-44 h-28 rounded-2xl object-cover bg-[#E5F1E7] shrink-0 border border-[#D6E2D9]" />';
                 }).join("")}
               </div>
 
-              <!-- What This Provider Offers -->
               <div class="p-4 rounded-2xl bg-[#EDF2EC] space-y-2">
                 <div class="text-xs font-extrabold uppercase text-[#1E7A3E]">What ${pl.name} Offers</div>
                 <ul class="space-y-1.5 text-xs text-[#18221D]">
@@ -3053,7 +3338,6 @@
                 </ul>
               </div>
 
-              <!-- Verified Pet Parent Reviews -->
               <div class="space-y-2">
                 <div class="flex items-center justify-between">
                   <div class="text-xs font-extrabold uppercase text-[#5D6E63]">Verified Pet Parent Reviews (${pl.reviews.length})</div>
@@ -3073,7 +3357,6 @@
                 }).join("")}
               </div>
 
-              <!-- Bottom Action Bar -->
               <div class="pt-3 border-t border-[#D6E2D9] flex items-center justify-between gap-3">
                 <div>
                   <div class="text-[11px] text-[#5D6E63]">Stay Tariff</div>
@@ -3118,6 +3401,7 @@
         { id: "store", label: "Store", icon: "📍" }
       ];
       var activeNav = state.storeMode === "care" ? careNavItems : expressNavItems;
+      var mobileGridClass = activeNav.length === 5 ? "grid-cols-5" : "grid-cols-4";
 
       var desktopNavHtml = activeNav.map(function(n) {
         var isAct = (state.storeMode === "care" ? state.careTab : state.expressTab) === n.id;
@@ -3167,7 +3451,7 @@
         '</header>' +
         '<main class="max-w-7xl w-full mx-auto px-3.5 py-4 pb-24 md:pb-8 flex-1">' + mainContentHtml + '</main>' +
         '<nav class="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white border-t border-[#D6E2D9] px-2 py-1.5">' +
-          '<div class="grid grid-cols-' + activeNav.length + ' gap-1">' + mobileNavHtml + '</div>' +
+          '<div class="grid ' + mobileGridClass + ' gap-1">' + mobileNavHtml + '</div>' +
         '</nav>';
 
       renderModals();
@@ -3175,9 +3459,12 @@
 
     window.render = render;
 
-    // Immediate synchronous render + automatic Firestore cloud hydration
+    // Immediate synchronous render + automatic Firestore cloud hydration + live background sync
     render();
     hydrateCloudSessionOnBoot();
+    setInterval(function() {
+      if (!state.modal) hydrateCloudSessionOnBoot();
+    }, 8000);
   </script>
 </body>
 </html>
